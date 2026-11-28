@@ -66,11 +66,11 @@ struct GPUState {
     }
 };
 
-EnvObservation observe(std::map<int, GPUState>& states, double t) {
+EnvObservation observe(const std::map<int, GPUState>& states, double t, bool queue_details) {
     EnvObservation obs;
     obs.time = t;
-    for (auto& kv : states) {
-        GPUState& st = kv.second;
+    for (const auto& kv : states) {
+        const GPUState& st = kv.second;
         GPUObservation go;
         go.gpu_id = kv.first;
         go.vram = st.gpu->vram;
@@ -79,7 +79,14 @@ EnvObservation observe(std::map<int, GPUState>& states, double t) {
         go.active_count = static_cast<int>(st.active.size());
         go.capacity = st.capacity();
         go.waiting_count = static_cast<int>(st.waiting.size());
-        obs.gpus.emplace(kv.first, go);
+        go.wake_ready_at = st.wake_ready_at;
+        if (queue_details) {
+            for (const Sequence& seq : st.active)
+                go.active_remaining_tokens.push_back(seq.target_tokens - seq.generated);
+            for (const Sequence& seq : st.waiting)
+                go.waiting_tokens.push_back(seq.target_tokens);
+        }
+        obs.gpus.emplace(kv.first, std::move(go));
     }
     return obs;
 }
@@ -98,6 +105,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
                                              std::vector<Prompt> prompts,
                                              bool online_update) {
     const BatchedConfig& cfg = config_;
+    const bool queue_details = allocator.needs_queue_details();
 
     std::map<int, GPUState> states;
     for (GPU& g : gpus_) {
@@ -296,7 +304,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         while (pending_idx < prompts.size() && prompts[pending_idx].arrival_time <= t) {
             const Prompt& prompt = prompts[pending_idx];
             pending_idx++;
-            EnvObservation env_state = observe(states, t);
+            EnvObservation env_state = observe(states, t, queue_details);
             env_state.remaining_arrivals = prompts.size() - pending_idx + 1;
             auto successor = allocator.arrival_state(prompt, gpus_, t, &env_state);
             emit_transition(successor, false);

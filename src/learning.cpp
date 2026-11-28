@@ -1180,14 +1180,12 @@ TrainingCurve train_learner(Allocator& allocator, int n_episodes, int n_prompts,
                             uint64_t seed, int n_small_gpus, int n_medium_gpus,
                             int n_large_gpus, const std::string& objective,
                             bool verbose, const std::string& engine,
-                            double mean_interarrival) {
+                            double mean_interarrival, const std::vector<LLM>& llm_pool) {
     RewardWeights weights = RewardWeights::profile(objective);
     const bool quality_constrained_energy = objective == "energy_q93";
     constexpr double quality_floor = 0.93;
     constexpr double dual_step = 100.0;
     double quality_multiplier = 0.0;
-    std::vector<LLM> llm_pool = default_llm_pool();
-
     TrainingCurve curve;
 
     for (int ep = 0; ep < n_episodes; ++ep) {

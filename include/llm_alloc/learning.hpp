@@ -316,6 +316,7 @@ TrainingCurve train_learner(Allocator& allocator, int n_episodes = 50,
                             const std::string& objective = "energy",
                             bool verbose = true,
                             const std::string& engine = "static",
-                            double mean_interarrival = 1.0);
+                            double mean_interarrival = 1.0,
+                            const std::vector<LLM>& llm_pool = default_llm_pool());
 
 }  // namespace llm_alloc

@@ -33,6 +33,9 @@ struct GPUObservation {
     int active_count = 0;
     int capacity = 0;
     int waiting_count = 0;
+    double wake_ready_at = 0.0;
+    std::vector<double> active_remaining_tokens;
+    std::vector<int> waiting_tokens;
 
     double batch_fill() const {
         return capacity > 0 ? static_cast<double>(active_count) / capacity : 0.0;
@@ -71,6 +74,7 @@ public:
         const EnvObservation* env_state) = 0;
 
     virtual std::string name() const = 0;
+    virtual bool needs_queue_details() const { return false; }
 
     // --- optional learner hooks (default no-ops) ---
     virtual bool is_learner() const { return false; }

@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <tuple>
+
+#include "llm_alloc/batched_simulator.hpp"
 
 namespace llm_alloc {
 
@@ -18,6 +22,34 @@ std::mt19937_64 make_rng(std::optional<uint64_t> seed) {
 size_t rand_index(std::mt19937_64& rng, size_t n) {
     std::uniform_int_distribution<size_t> dist(0, n - 1);
     return dist(rng);
+}
+
+// Project the fixed-model queue through decode completions, using the same
+// batch-dependent decode rate as the simulator and assuming no future arrivals.
+double predict_service_time(const GPU& gpu, const LLM& model,
+                            const GPUObservation& state, int tokens, int capacity) {
+    auto batch = state.active_remaining_tokens;
+    size_t queued = 0;
+    double elapsed = 0.0;
+    double request_remaining = tokens;
+    bool admitted = false;
+    while (true) {
+        while (batch.size() < static_cast<size_t>(capacity) && queued < state.waiting_tokens.size())
+            batch.push_back(state.waiting_tokens[queued++]);
+        if (batch.size() < static_cast<size_t>(capacity)) admitted = true;
+
+        const int batch_size = static_cast<int>(batch.size()) + (admitted ? 1 : 0);
+        double step = decode_step_duration(model, gpu, batch_size);
+        double next_finish = batch.empty() ? request_remaining :
+            *std::min_element(batch.begin(), batch.end());
+        if (admitted && request_remaining <= next_finish)
+            return elapsed + request_remaining * step;
+
+        elapsed += next_finish * step;
+        if (admitted) request_remaining -= next_finish;
+        for (double& remaining : batch) remaining -= next_finish;
+        std::erase_if(batch, [](double remaining) { return remaining <= 0.0; });
+    }
 }
 
 // State-aware GPU choice among a set of candidate GPUs (all already known to
@@ -154,7 +186,14 @@ std::optional<AllocationDecision> DifficultyAllocator::allocate(
 // --- LeastLoadedAllocator ---
 std::optional<AllocationDecision> LeastLoadedAllocator::allocate(
     const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& llm_pool,
-    double, const EnvObservation*) {
+    double, const EnvObservation* env) {
+    if (use_batch_fill_ && env && llm_pool.size() == 1) {
+        const LLM& model = llm_pool.front();
+        std::vector<GPU*> compatible;
+        for (GPU& gpu : gpus) if (model.fits_on(gpu)) compatible.push_back(&gpu);
+        if (GPU* gpu = pick_gpu(compatible, env)) return AllocationDecision(gpu, model);
+        return std::nullopt;
+    }
     // Sort GPU pointers by earliest availability.
     std::vector<GPU*> sorted_gpus;
     for (GPU& g : gpus) sorted_gpus.push_back(&g);
@@ -245,6 +284,55 @@ std::optional<AllocationDecision> ConsolidateSmallAllocator::allocate(
     }
     if (!target) return std::nullopt;
     return AllocationDecision(target, *model);
+}
+
+ActiveGpuFirstAllocator::ActiveGpuFirstAllocator(double latency_target_s)
+    : latency_target_s_(latency_target_s) {
+    if (!std::isfinite(latency_target_s) || latency_target_s <= 0.0)
+        throw std::invalid_argument("active_gpu_first needs a positive finite latency target");
+}
+
+std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
+    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& pool,
+    double current_time, const EnvObservation* env) {
+    if (!env || pool.size() != 1)
+        throw std::invalid_argument("active_gpu_first requires the batched engine and one fixed model");
+
+    const LLM& model = pool.front();
+    const int tokens = compute_output_tokens(prompt, model);
+    GPU* best = nullptr;
+    std::tuple<int, double, int> best_rank;
+    for (GPU& gpu : gpus) {
+        if (!model.fits_on(gpu)) continue;
+        const GPUObservation* state = env->get(gpu.id);
+        if (!state) continue;
+
+        const int capacity = gpu.kv_cache_slots(model);
+        if (capacity <= 0) continue;
+        double ready_delay = 0.0;
+        if (state->power_state == "sleep") ready_delay = gpu.wake_up_latency();
+        if (state->power_state == "waking")
+            ready_delay = std::max(0.0, state->wake_ready_at - current_time);
+        const double latency = current_time - prompt.arrival_time + ready_delay +
+            predict_service_time(gpu, model, *state, tokens, capacity);
+
+        // Free slots on busy GPUs first, then idle, already waking, and asleep.
+        // If no immediate admission meets the target, prefer earlier completion.
+        int priority = 4;
+        if (latency <= latency_target_s_ && state->active_count + state->waiting_count < capacity) {
+            if (state->power_state == "sleep") priority = 3;
+            else if (state->power_state == "waking") priority = 2;
+            else if (state->active_count + state->waiting_count == 0) priority = 1;
+            else priority = 0;
+        }
+        const auto rank = std::make_tuple(priority, latency, gpu.id);
+        if (!best || rank < best_rank) {
+            best = &gpu;
+            best_rank = rank;
+        }
+    }
+    if (!best) return std::nullopt;
+    return AllocationDecision(best, model);
 }
 
 }  // namespace llm_alloc

@@ -59,6 +59,19 @@ public:
     std::string name() const override { return "consolidate_small"; }
 };
 
+// Deadline-aware consolidation for a batched simulator with a single model.
+class ActiveGpuFirstAllocator : public Allocator {
+public:
+    explicit ActiveGpuFirstAllocator(double latency_target_s);
+    std::optional<AllocationDecision> allocate(
+        const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
+        const EnvObservation*) override;
+    std::string name() const override { return "active_gpu_first"; }
+    bool needs_queue_details() const override { return true; }
+private:
+    double latency_target_s_;
+};
+
 // --- DifficultyAllocator ---
 class DifficultyAllocator : public Allocator {
 public:
@@ -74,10 +87,13 @@ private:
 // --- LeastLoadedAllocator ---
 class LeastLoadedAllocator : public Allocator {
 public:
+    explicit LeastLoadedAllocator(bool use_batch_fill = false) : use_batch_fill_(use_batch_fill) {}
     std::optional<AllocationDecision> allocate(
         const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
         const EnvObservation*) override;
     std::string name() const override { return "least_loaded"; }
+private:
+    bool use_batch_fill_;
 };
 
 // --- EnergyAwareAllocator ---

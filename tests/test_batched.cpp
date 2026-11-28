@@ -15,6 +15,55 @@
 
 using namespace llm_alloc;
 
+TEST(active_gpu_first_reuses_live_batch_then_wakes_for_a_full_queue) {
+    ActiveGpuFirstAllocator allocator(3.0);
+    auto gpus = create_gpu_pool(2, 0, 0);
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    Prompt prompt{0, 0.0, 0.5, 256};
+
+    EnvObservation env;
+    auto& busy = env.gpus[gpus[0].id];
+    busy.power_state = "active";
+    busy.active_count = 1;
+    busy.active_remaining_tokens = {100.0};
+    auto& alternate = env.gpus[gpus[1].id];
+    alternate.power_state = "idle";
+    CHECK(allocator.allocate(prompt, gpus, pool, 0.0, &env)->gpu == &gpus[0]);
+
+    const int capacity = gpus[0].kv_cache_slots(pool.front());
+    busy.active_count = capacity;
+    busy.active_remaining_tokens.assign(capacity, 500.0);
+    busy.waiting_count = capacity;
+    busy.waiting_tokens.assign(capacity, 500);
+    alternate.power_state = "sleep";
+    CHECK(allocator.allocate(prompt, gpus, pool, 0.0, &env)->gpu == &gpus[1]);
+
+    ActiveGpuFirstAllocator strict(1.0);
+    busy.active_remaining_tokens.clear();
+    busy.active_count = 0;
+    busy.waiting_tokens = {500, 500};
+    busy.waiting_count = 2;
+    alternate.power_state = "waking";
+    alternate.wake_ready_at = 0.1;
+    CHECK(strict.allocate(prompt, gpus, pool, 0.0, &env)->gpu == &gpus[0]);
+}
+
+TEST(active_gpu_first_consolidates_in_the_batched_engine) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(2, 0, 0);
+    const std::vector<Prompt> prompts{{0, 0.0, 0.5, 1024}, {1, 0.1, 0.5, 1024}};
+    ActiveGpuFirstAllocator active(3.0);
+    LeastLoadedAllocator least_loaded(true);
+    BatchedSimulator packed(gpus, pool);
+    BatchedSimulator spread(gpus, pool);
+    const auto active_results = packed.run(active, prompts);
+    const auto least_results = spread.run(least_loaded, prompts);
+    CHECK(active_results.size() == 2);
+    CHECK(least_results.size() == 2);
+    CHECK(active_results[0].gpu.id == active_results[1].gpu.id);
+    CHECK(least_results[0].gpu.id != least_results[1].gpu.id);
+}
+
 TEST(finite_horizon_distinguishes_identical_fleets_at_different_stages) {
     QLearningAllocator learner;
     learner.set_finite_horizon(3);
