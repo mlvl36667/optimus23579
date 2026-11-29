@@ -253,7 +253,7 @@ std::optional<AllocationDecision> EnergyAwareAllocator::allocate(
             int est_output = std::max(16, static_cast<int>(
                 prompt.input_tokens * 0.6 * (0.5 + 0.5 * llm.capability) *
                 (0.5 + 0.5 * prompt.difficulty)));
-            double vram_bonus = 1.0 + 0.15 * (size_value(gpu.vram) - size_value(llm.size));
+            double vram_bonus = decode_vram_factor(gpu.vram, llm.size);
             double proc_time = est_output / (llm.base_speed * vram_bonus);
             double power = llm.energy_per_token * llm.base_speed * gpu.power_multiplier();
             double energy = power * proc_time;
@@ -300,6 +300,28 @@ ActiveGpuFirstAllocator::ActiveGpuFirstAllocator(double latency_target_s)
     : latency_target_s_(latency_target_s) {
     if (!std::isfinite(latency_target_s) || latency_target_s <= 0.0)
         throw std::invalid_argument("active_gpu_first needs a positive finite latency target");
+}
+
+std::optional<AllocationDecision> EarliestCompletionAllocator::allocate(
+    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& pool,
+    double current_time, const EnvObservation* env) {
+    if (!env || pool.size() != 1)
+        throw std::invalid_argument("earliest_completion requires the batched engine and one fixed model");
+
+    const LLM& model = pool.front();
+    GPU* best = nullptr;
+    double best_latency = std::numeric_limits<double>::infinity();
+    for (GPU& gpu : gpus) {
+        const GPUObservation* state = env->get(gpu.id);
+        if (!state || !model.fits_on(gpu)) continue;
+        const double latency = predict_fixed_model_latency(prompt, gpu, model, current_time, *state);
+        if (!best || std::tie(latency, gpu.id) < std::tie(best_latency, best->id)) {
+            best = &gpu;
+            best_latency = latency;
+        }
+    }
+    if (!best) return std::nullopt;
+    return AllocationDecision(best, model);
 }
 
 std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(

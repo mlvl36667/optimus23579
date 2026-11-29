@@ -76,6 +76,15 @@ private:
     double latency_target_s_;
 };
 
+class EarliestCompletionAllocator : public Allocator {
+public:
+    std::optional<AllocationDecision> allocate(
+        const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
+        const EnvObservation*) override;
+    std::string name() const override { return "earliest_completion"; }
+    bool needs_queue_details() const override { return true; }
+};
+
 // --- DifficultyAllocator ---
 class DifficultyAllocator : public Allocator {
 public:

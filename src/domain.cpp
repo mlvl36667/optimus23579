@@ -110,10 +110,12 @@ int GPU::kv_cache_slots(const LLM& llm) const {
 // CALIBRATION (see tools/measure_ollama.py, tools/ollama_measurements.json):
 // decode speed and energy-per-token are measured from three real Llama models
 // run through Ollama on the RTX 3090 (LARGE tier), decode-only timing:
-//   SMALL  <- llama3.2:1b   390 tok/s   0.653 J/tok (on 3090)
+//   SMALL  <- llama3.2:1b 389.9 tok/s   0.653 J/tok (on 3090)
 //   MEDIUM <- llama3.2:3b   235 tok/s   1.441 J/tok (on 3090)
 //   LARGE  <- llama3.1:8b   129 tok/s   2.701 J/tok (on 3090)
-// base_speed is the measured tokens/s directly. energy_per_token is DIVIDED by
+// SmallLM's base_speed removes the LARGE-tier factor so applying that factor
+// in the simulator reproduces the measured single-stream rate. The other
+// models retain their existing speed parameters. energy_per_token is divided by
 // the measurement card's power_multiplier (3090 = LARGE = 1.4), because
 // compute_energy() multiplies energy_per_token * base_speed * power_multiplier:
 // storing J/tok-per-unit-multiplier lets the right tier reproduce the measured
@@ -125,7 +127,8 @@ int GPU::kv_cache_slots(const LLM& llm) const {
 std::vector<LLM> default_llm_pool() {
     return {
         //   name        size          capability  base_speed  energy_per_token
-        LLM("SmallLM",  Size::SMALL,  0.35,       390.0,      0.467),   // llama3.2:1b
+        LLM("SmallLM",  Size::SMALL,  0.35,
+            389.9 / decode_vram_factor(Size::LARGE, Size::SMALL), 0.467),  // llama3.2:1b
         LLM("MediumLM", Size::MEDIUM, 0.65,       235.0,      1.029),   // llama3.2:3b
         LLM("LargeLM",  Size::LARGE,  0.95,       129.0,      1.929),   // llama3.1:8b
     };

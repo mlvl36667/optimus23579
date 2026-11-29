@@ -15,6 +15,31 @@
 
 using namespace llm_alloc;
 
+TEST(small_model_reproduces_the_measured_single_stream_rate_on_large_gpu) {
+    const auto model = default_llm_pool().front();
+    const GPU small(0, Size::SMALL);
+    const GPU large(1, Size::LARGE);
+    CHECK_CLOSE(batch_tokens_per_sec(model, large, 1), 389.9, 1e-9);
+    CHECK_CLOSE(batch_tokens_per_sec(model, small, 1), 389.9 / 1.3, 1e-9);
+}
+
+TEST(earliest_completion_accounts_for_existing_queue_and_wake_delay) {
+    EarliestCompletionAllocator allocator;
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    auto fleet = create_gpu_pool(2, 1, 0);
+    const Prompt prompt{0, 0.0, 0.5, 256};
+    EnvObservation env;
+    auto& busy = env.gpus[0];
+    busy.power_state = "active";
+    busy.active_remaining_tokens.assign(fleet[0].kv_cache_slots(pool.front()), 1000.0);
+    env.gpus[1].power_state = "idle";
+    env.gpus[2].power_state = "sleep";
+    CHECK(allocator.allocate(prompt, fleet, pool, 0.0, &env)->gpu->id == 1);
+    env.gpus[2].power_state = "waking";
+    env.gpus[2].wake_ready_at = 0.0;
+    CHECK(allocator.allocate(prompt, fleet, pool, 0.0, &env)->gpu->id == 2);
+}
+
 TEST(active_gpu_first_reuses_live_batch_then_wakes_for_a_full_queue) {
     ActiveGpuFirstAllocator allocator(3.0);
     auto gpus = create_gpu_pool(2, 0, 0);

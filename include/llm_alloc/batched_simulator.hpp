@@ -21,6 +21,14 @@ struct BatchedConfig {
     bool allow_model_switch = true;
     bool power_management = true;
     double sleep_timeout = 5.0;
+    bool record_wake_events = false;
+};
+
+struct WakeEvent {
+    int gpu_id;
+    double start_time;
+    double ready_at;
+    double energy;
 };
 
 struct ArrivalTransitionMetrics {
@@ -47,6 +55,7 @@ public:
     double wake_energy = 0.0;
     double accounting_error = 0.0;
     std::vector<ArrivalTransitionMetrics> arrival_transitions;
+    std::vector<WakeEvent> wake_events;
     int dropped = 0;
 
     std::vector<GPU>& gpus() { return gpus_; }

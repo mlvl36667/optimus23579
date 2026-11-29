@@ -43,7 +43,7 @@ int compute_output_tokens(const Prompt& prompt, const LLM& llm) {
 
 double compute_processing_time(const Prompt& prompt, const LLM& llm, const GPU& gpu) {
     int output_tokens = compute_output_tokens(prompt, llm);
-    double vram_bonus = 1.0 + 0.15 * (size_value(gpu.vram) - size_value(llm.size));
+    double vram_bonus = decode_vram_factor(gpu.vram, llm.size);
     double effective_speed = llm.base_speed * vram_bonus;
     return output_tokens / effective_speed;
 }

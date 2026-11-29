@@ -101,11 +101,15 @@ struct Evaluation {
     AggregatedMetrics metrics;
     double deadline_miss_rate = 0.0;
     double wake_energy = 0.0;
+    json trace;
 };
 
-std::string run_benchmark(const std::string& name, const Config& cfg,
+std::string run_benchmark(const std::string& name, Config cfg,
                           const std::string& outdir, const std::string& routing_name,
-                          int evaluation_streams) {
+                          int evaluation_streams, std::optional<uint64_t> training_seed,
+                          bool record_trace) {
+    const uint64_t first_evaluation_seed = cfg.seed + 9999;
+    if (training_seed) cfg.seed = *training_seed;
     std::printf("\n============================================================\n");
     std::printf("  BENCHMARK: %s\n  %s\n", name.c_str(), cfg.description.c_str());
     std::printf("  %d episodes x %d prompts, GPUs=(%d+%d+%d), objective=%s, engine=%s\n",
@@ -157,26 +161,44 @@ std::string run_benchmark(const std::string& name, const Config& cfg,
     auto make_sim_eval = [&](Allocator& alloc, const std::vector<Prompt>& eval_prompts) -> Evaluation {
         std::vector<GPU> gpus = create_gpu_pool(cfg.n_small, cfg.n_medium, cfg.n_large);
         if (cfg.engine == "batched") {
-            BatchedSimulator sim(gpus, llm_pool, BatchedConfig{weights});
+            BatchedConfig sim_config{weights};
+            sim_config.record_wake_events = record_trace;
+            BatchedSimulator sim(gpus, llm_pool, sim_config);
             auto results = sim.run(alloc, eval_prompts, false);
             auto on_time = std::count_if(results.begin(), results.end(), [&](const JobResult& job) {
                 return job.latency <= cfg.fixed_small_latency_target;
             });
-            return {aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus),
-                    1.0 - static_cast<double>(on_time) / eval_prompts.size(), sim.wake_energy};
+            Evaluation evaluation{aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus),
+                                  1.0 - static_cast<double>(on_time) / eval_prompts.size(), sim.wake_energy, {}};
+            if (record_trace) {
+                auto& trace = evaluation.trace;
+                trace["energy_j"] = {{"active", sim.active_energy}, {"idle_and_waking", sim.idle_energy},
+                                     {"sleep", sim.sleep_energy}, {"wake", sim.wake_energy}};
+                trace["wake_events"] = json::array();
+                for (const auto& wake : sim.wake_events)
+                    trace["wake_events"].push_back({{"gpu_id", wake.gpu_id}, {"start_s", wake.start_time},
+                                                    {"ready_at_s", wake.ready_at}, {"energy_j", wake.energy}});
+                trace["requests"] = json::array();
+                for (const auto& job : results)
+                    trace["requests"].push_back({{"id", job.prompt.id}, {"gpu_id", job.gpu.id},
+                                                 {"arrival_s", job.prompt.arrival_time},
+                                                 {"latency_s", job.latency}});
+            }
+            return evaluation;
         }
         SimulatorConfig scfg;
         scfg.n_prompts = cfg.n_prompts;
         scfg.reward_weights = weights;
         Simulator sim(gpus, llm_pool, scfg);
         auto results = sim.run(alloc, eval_prompts, false);
-        return {aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus)};
+        return {aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus), 0.0, 0.0, {}};
     };
 
     std::vector<std::unique_ptr<Allocator>> heuristics;
     if (fixed_routing) {
         heuristics.push_back(std::make_unique<LeastLoadedAllocator>(true));
         heuristics.push_back(std::make_unique<ActiveGpuFirstAllocator>(cfg.fixed_small_latency_target));
+        heuristics.push_back(std::make_unique<EarliestCompletionAllocator>());
     } else {
         heuristics = all_heuristic_allocators(cfg.seed);
     }
@@ -211,14 +233,17 @@ std::string run_benchmark(const std::string& name, const Config& cfg,
         result["fixed_model"] = llm_pool.front().name;
         result["latency_target_s"] = cfg.fixed_small_latency_target;
         result["mean_interarrival_s"] = cfg.mean_interarrival;
-        result["evaluation_seed"] = cfg.seed + 9999;
+        result["evaluation_seed"] = first_evaluation_seed;
+        result["base_decode_tokens_per_s"] = llm_pool.front().base_speed;
+        result["large_gpu_single_stream_tokens_per_s"] = batch_tokens_per_sec(
+            llm_pool.front(), GPU(0, Size::LARGE), 1);
         result["dqn_routing"] = routing_name;
         result["deadline_miss_penalty"] = training_weights.deadline_miss_penalty;
         result["evaluation_streams"] = json::array();
     }
 
     for (int stream = 0; stream < evaluation_streams; ++stream) {
-        const auto seed = cfg.seed + 9999 + stream;
+        const auto seed = first_evaluation_seed + stream;
         PromptGenerator gen(0.5, 0.2, cfg.mean_interarrival, 256, seed);
         const auto prompts = gen.generate(cfg.n_prompts);
         std::vector<Evaluation> evaluations;
@@ -236,11 +261,18 @@ std::string run_benchmark(const std::string& name, const Config& cfg,
         json metrics = json::array();
         for (const auto& evaluation : evaluations) metrics.push_back(to_json(evaluation));
         if (stream == 0) result["final_metrics"] = metrics;
-        if (fixed_routing) result["evaluation_streams"].push_back({{"seed", seed}, {"metrics", metrics}});
+        if (fixed_routing) {
+            json report = {{"seed", seed}, {"metrics", std::move(metrics)}};
+            if (record_trace)
+                for (const auto& evaluation : evaluations)
+                    report["traces"][evaluation.metrics.allocator_name] = evaluation.trace;
+            result["evaluation_streams"].push_back(std::move(report));
+        }
     }
 
     const std::string suffix = variant == RoutingVariant::legacy ? "" : "_" + routing_name;
-    std::string out_path = outdir + "/" + name + suffix + ".json";
+    const std::string seed_suffix = training_seed ? "_seed" + std::to_string(*training_seed) : "";
+    std::string out_path = outdir + "/" + name + suffix + seed_suffix + ".json";
     std::ofstream f(out_path);
     f << result.dump(2) << "\n";
     f.close();
@@ -265,10 +297,13 @@ int main(int argc, char** argv) {
     std::string config_name, outdir = "benchmarks";
     std::string routing_name = "legacy";
     int evaluation_streams = 1;
+    std::optional<uint64_t> training_seed;
+    bool record_trace = false;
     bool run_all = false, list = false;
     const auto usage = [] {
         std::printf("Usage: llm_benchmark [--config NAME | --all | --list] [--outdir DIR]\n"
-                    "  Fixed-model configs: [--dqn-routing legacy|live|masked|penalized] [--eval-streams N]\n");
+                    "  Fixed-model configs: [--dqn-routing legacy|live|masked|penalized] [--eval-streams N]\n"
+                    "                       [--training-seed N] [--record-trace]\n");
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -278,6 +313,17 @@ int main(int argc, char** argv) {
         else if (s == "--config" && i + 1 < argc) config_name = argv[++i];
         else if (s == "--outdir" && i + 1 < argc) outdir = argv[++i];
         else if (s == "--dqn-routing" && i + 1 < argc) routing_name = argv[++i];
+        else if (s == "--record-trace") record_trace = true;
+        else if (s == "--training-seed" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            uint64_t seed = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), seed);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+                std::fprintf(stderr, "--training-seed requires an unsigned integer\n");
+                return 1;
+            }
+            training_seed = seed;
+        }
         else if (s == "--eval-streams" && i + 1 < argc) {
             const std::string count = argv[++i];
             const auto parsed = std::from_chars(count.data(), count.data() + count.size(), evaluation_streams);
@@ -299,16 +345,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Unknown DQN routing variant '%s'\n", routing_name.c_str());
         return 1;
     }
-    const bool routing_experiment = routing_name != "legacy" || evaluation_streams != 1;
+    const bool routing_experiment = routing_name != "legacy" || evaluation_streams != 1 || training_seed || record_trace;
     if (routing_experiment && (run_all || !configs.contains(config_name) ||
                               configs.at(config_name).fixed_small_latency_target <= 0.0)) {
-        std::fprintf(stderr, "DQN routing variants and multiple evaluation streams require a fixed-model config\n");
+        std::fprintf(stderr, "DQN routing experiment options require a fixed-model config\n");
         return 1;
     }
 
     if (run_all) {
         std::filesystem::create_directories(outdir);
-        for (const auto& kv : configs) run_benchmark(kv.first, kv.second, outdir, routing_name, evaluation_streams);
+        for (const auto& kv : configs)
+            run_benchmark(kv.first, kv.second, outdir, routing_name, evaluation_streams, training_seed, record_trace);
         return 0;
     }
     if (!config_name.empty()) {
@@ -318,7 +365,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::filesystem::create_directories(outdir);
-        run_benchmark(config_name, it->second, outdir, routing_name, evaluation_streams);
+        run_benchmark(config_name, it->second, outdir, routing_name, evaluation_streams, training_seed, record_trace);
         return 0;
     }
     usage();

@@ -21,6 +21,9 @@ enum class Size : int {
 };
 
 inline int size_value(Size s) { return static_cast<int>(s); }
+inline double decode_vram_factor(Size gpu_tier, Size model_size) {
+    return 1.0 + 0.15 * (size_value(gpu_tier) - size_value(model_size));
+}
 const char* size_name(Size s);
 
 // ---------------------------------------------------------------------------

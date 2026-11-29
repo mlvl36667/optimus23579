@@ -12,7 +12,7 @@ namespace llm_alloc {
 // ---------------------------------------------------------------------------
 double decode_step_duration(const LLM& llm, const GPU& gpu, int batch_size) {
     double base_step = 1.0 / llm.base_speed;
-    double vram_bonus = 1.0 + 0.15 * (size_value(gpu.vram) - size_value(llm.size));
+    double vram_bonus = decode_vram_factor(gpu.vram, llm.size);
     double batch_penalty = 1.0 + 0.12 * std::sqrt(static_cast<double>(std::max(1, batch_size) - 1));
     return base_step * batch_penalty / vram_bonus;
 }
@@ -122,6 +122,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
     dropped = 0;
     total_idle_energy = 0.0;
     active_energy = idle_energy = sleep_energy = wake_energy = accounting_error = 0.0;
+    wake_events.clear();
 
     double t = 0.0;
     arrival_transitions.clear();
@@ -165,6 +166,8 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         st.loaded_llm.reset();
         st.energy += st.gpu->wake_up_energy();
         wake_energy += st.gpu->wake_up_energy();
+        if (cfg.record_wake_events)
+            wake_events.push_back({st.gpu->id, t, st.wake_ready_at, st.gpu->wake_up_energy()});
     };
 
     // helper: admit waiting sequences into active batch up to capacity

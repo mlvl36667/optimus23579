@@ -70,64 +70,39 @@ fleet-average quality target of 0.93.
 
 ### Fixed-model routing benchmark
 
-The experiment fixes the model to `SmallLM` and uses a 2+2+1 GPU fleet. At
-each arrival rate, the DQN trains for 150 episodes of 150 requests, then all
-three policies evaluate the same held-out stream of 150 requests. Training
-uses seed 42 and evaluation uses seed 10041.
+The experiment fixes the model to `SmallLM` on a 2+2+1 GPU fleet. Its
+single-stream rate on the large tier is calibrated to the measured
+389.9 tokens/s. The three presets offer 1, 5, or 12.5 requests/s. At each
+rate, the DQN trains for 150 episodes of 150 requests.
 
-- `least_loaded` picks the lowest batch fill among compatible GPUs that are
-  awake or waking, with a fallback to sleeping GPUs.
-- `active_gpu_first` prefers a busy GPU with space to admit the request and a
-  predicted completion within 3 seconds of arrival. It uses current queue
-  contents and accounts for wake delay. If no GPU can admit the request
-  without queueing and meet the target, it chooses the earliest predicted
-  completion.
-- `dqn` learns GPU placement under the energy objective with a fixed model.
-  Evaluation is greedy.
+- `least_loaded` chooses the lowest batch fill among compatible GPUs that
+  are awake or waking, with a fallback to sleeping GPUs.
+- `active_gpu_first` prioritizes busy GPUs with space when the predicted
+  completion meets the 3 s target. It falls back to earliest completion.
+- `earliest_completion` always selects the quickest forecast, using the
+  same queue and wake model as the live DQN's global action.
+- The DQN variants are `legacy`, `live` (live queue and wake forecasts),
+  `masked` (adds a 3 s deadline mask), and `penalized` (also charges
+  100 reward units per actual miss during training). Evaluation is greedy.
 
 ```bash
 for load in light moderate heavy; do
-  OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
-    ./build-cpu/llm_benchmark --config "fixed_small_routing_${load}" \
-    --outdir benchmarks/fixed-small-routing || exit 1
+  for variant in legacy live masked penalized; do
+    for seed in 42 43 44; do
+      OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
+        ./build-cpu/llm_benchmark --config "fixed_small_routing_${load}" \
+        --dqn-routing "$variant" --training-seed "$seed" --eval-streams 5 \
+        --record-trace --outdir benchmarks/calibrated-routing || exit 1
+    done
+  done
 done
 ```
 
-| Mean requests/s | `least_loaded` (J/request) | `active_gpu_first` (J/request) | Legacy DQN (J/request) |
-| ---: | ---: | ---: | ---: |
-| 1 | 115.70 | 154.92 | **112.73** |
-| 5 | 62.05 | 40.60 | **39.63** |
-| 12.5 | 43.64 | **23.51** | 32.21 |
-
-At 12.5 requests/s, `active_gpu_first` had a p95 latency of 0.33 s. The DQN
-used 37% more energy, had a p95 latency of 4.88 s, and missed the 3 s target
-on 26.7% of requests. The other runs met the target for every request. All
-runs completed all requests with the same simulated quality. These results
-come from one simulated evaluation stream per rate. Each JSON report includes
-energy per request, p95 latency, deadline miss rate, and dropped requests.
-
-The fixed-model presets also support incremental DQN routing changes. `live`
-uses predicted completion times from the current queue and power state. `masked`
-adds the 3 s action mask during training and evaluation, with the fastest route
-as a fallback. `penalized` also charges 100 reward units per actual miss during
-training. Each policy is evaluated with the same metrics and energy objective.
-
-```bash
-for variant in legacy live masked penalized; do
-  OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
-    ./build-cpu/llm_benchmark --config fixed_small_routing_heavy \
-    --dqn-routing "$variant" --eval-streams 5 --outdir benchmarks/dqn-routing || exit 1
-done
-```
-
-`evaluation_streams` lists all held-out seeds and per-stream metrics. The
-original `final_metrics` field reports the first stream. The updated routing
-modes apply to the fixed-model batched presets.
-
-Across five streams at 12.5 requests/s, `live` reduced DQN energy from 31.94
-to 22.93 J/request and deadline misses from 178/750 to 0/750. The
-`active_gpu_first` baseline matched both results. The masked and penalized
-variants also met every deadline and averaged 28.15 J/request.
+Each report uses the same held-out seeds (10041–10045) independently of
+the training seed. `evaluation_streams` lists each stream's energy per
+request, p95 latency, deadline misses, dropped requests, and wake energy.
+With `--record-trace`, it also records wake events and request-level
+placements and latencies. `final_metrics` reports the first stream.
 
 ### Energy budget and shadow price
 
