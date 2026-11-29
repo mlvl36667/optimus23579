@@ -55,6 +55,7 @@ struct DecisionSnapshot {
     int q_transition_next_index = -2;
     // DQN: state vector + action index
     torch::Tensor dqn_state;
+    torch::Tensor dqn_action_mask;
     int dqn_action_idx = 0;
     bool is_dqn = false;
 };
@@ -210,18 +211,25 @@ struct QNetworkImpl : torch::nn::Module {
 };
 TORCH_MODULE(QNetwork);
 
+struct FixedModelDqnRouting {
+    LLM model;
+    std::optional<double> deadline_s;
+};
+
 class DQNAllocator : public Allocator {
 public:
     DQNAllocator(double epsilon = 0.3, double epsilon_decay = 0.995,
                  double epsilon_min = 0.01, double gamma = 0.95,
                  double lr = 1e-3, int batch_size = 64, int replay_size = 5000,
                  int target_update_freq = 50, int hidden = 64,
-                 double beta_d = 0.0, std::optional<uint64_t> seed = std::nullopt);
+                 double beta_d = 0.0, std::optional<uint64_t> seed = std::nullopt,
+                 std::optional<FixedModelDqnRouting> routing = std::nullopt);
 
     std::optional<AllocationDecision> allocate(
         const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
         const EnvObservation*) override;
     std::string name() const override { return "dqn"; }
+    bool needs_queue_details() const override { return routing_.has_value(); }
     bool is_learner() const override { return true; }
     void reset_for_episode() override;
     void update(double reward) override;
@@ -256,13 +264,22 @@ private:
         torch::Tensor s_next;
         bool done;
         double gamma;
+        torch::Tensor next_action_mask;
     };
 
+    struct Route {
+        size_t gpu_index;
+        double latency;
+    };
+
+    std::vector<std::optional<Route>> candidate_routes(const Prompt&, const std::vector<GPU>&,
+                                                       double, const EnvObservation&) const;
+    static torch::Tensor action_mask(const std::vector<std::optional<Route>>& routes);
     void init_networks(int n_actions);
     torch::Tensor next_vec_from_obs(const torch::Tensor& prev_vec,
                                     const EnvObservation* next_state) const;
     void store_transition(torch::Tensor s, int a, double r, torch::Tensor s_next,
-                          bool done, double gamma);
+                          bool done, double gamma, torch::Tensor next_action_mask = {});
     void train_step();
     std::string model_manifest(const std::string& engine) const;
     void write_action_trace_header();
@@ -273,6 +290,7 @@ private:
     std::mt19937_64 rng_;
 
     std::optional<std::vector<Action>> actions_;
+    std::optional<FixedModelDqnRouting> routing_;
     // [difficulty, input size, fleet load/queue (3), tier load/queue (6),
     //  fleet power/batch/queue (4), per-tier batch fill (3)]
     int state_dim_ = 18;
@@ -317,6 +335,7 @@ TrainingCurve train_learner(Allocator& allocator, int n_episodes = 50,
                             bool verbose = true,
                             const std::string& engine = "static",
                             double mean_interarrival = 1.0,
-                            const std::vector<LLM>& llm_pool = default_llm_pool());
+                            const std::vector<LLM>& llm_pool = default_llm_pool(),
+                            std::optional<RewardWeights> training_weights = std::nullopt);
 
 }  // namespace llm_alloc

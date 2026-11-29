@@ -5,10 +5,12 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 
+#include "llm_alloc/allocators.hpp"
 #include "llm_alloc/domain.hpp"
 #include "llm_alloc/metrics.hpp"
 
@@ -826,12 +828,55 @@ torch::Tensor QNetworkImpl::forward(torch::Tensor x) { return net->forward(x); }
 DQNAllocator::DQNAllocator(double epsilon, double epsilon_decay, double epsilon_min,
                            double gamma, double lr, int batch_size, int replay_size,
                            int target_update_freq, int hidden, double beta_d,
-                           std::optional<uint64_t> seed)
+                           std::optional<uint64_t> seed, std::optional<FixedModelDqnRouting> routing)
     : epsilon_(epsilon), initial_epsilon_(epsilon), epsilon_decay_(epsilon_decay),
       epsilon_min_(epsilon_min), gamma_(gamma), beta_d_(beta_d), lr_(lr),
       batch_size_(batch_size), target_update_freq_(target_update_freq),
-      hidden_(hidden), rng_(make_rng(seed)), replay_max_(replay_size) {
+      hidden_(hidden), rng_(make_rng(seed)), routing_(std::move(routing)), replay_max_(replay_size) {
+    if (routing_ && routing_->deadline_s &&
+        (!std::isfinite(*routing_->deadline_s) || *routing_->deadline_s <= 0.0))
+        throw std::invalid_argument("DQN routing deadline must be finite and positive");
     if (seed.has_value()) torch::manual_seed(static_cast<int64_t>(*seed));
+}
+
+std::vector<std::optional<DQNAllocator::Route>> DQNAllocator::candidate_routes(
+    const Prompt& prompt, const std::vector<GPU>& gpus, double time, const EnvObservation& env) const {
+    const LLM& model = routing_->model;
+    std::vector<std::optional<Route>> routes(kGpuStrategies.size());
+    const auto remember = [&](size_t action, Route route) {
+        auto& best = routes[action];
+        if (!best || std::tie(route.latency, gpus[route.gpu_index].id) <
+                         std::tie(best->latency, gpus[best->gpu_index].id))
+            best = route;
+    };
+    // Fixed-model action indices follow kGpuStrategies, as in build_actions.
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        const GPU& gpu = gpus[i];
+        const GPUObservation* state = env.get(gpu.id);
+        if (!state || !model.fits_on(gpu)) continue;
+        Route route{i, predict_fixed_model_latency(prompt, gpu, model, time, *state)};
+        remember(0, route);  // earliest predicted finish over the whole fleet
+        if (gpu.vram == model.size) remember(1, route);
+        if (state->power_state == "sleep") remember(2, route);
+        remember(3 + size_value(gpu.vram) - size_value(Size::SMALL), route);
+    }
+    if (!routes[0] || !routing_->deadline_s) return routes;
+
+    if (routes[0]->latency > *routing_->deadline_s) {
+        // The globally fastest placement is the fallback when every route is late.
+        std::fill(routes.begin() + 1, routes.end(), std::nullopt);
+    } else {
+        for (auto& route : routes)
+            if (route && route->latency > *routing_->deadline_s) route.reset();
+    }
+    return routes;
+}
+
+torch::Tensor DQNAllocator::action_mask(const std::vector<std::optional<Route>>& routes) {
+    std::vector<int64_t> allowed;
+    allowed.reserve(routes.size());
+    for (const auto& route : routes) allowed.push_back(route.has_value());
+    return torch::tensor(allowed, torch::kInt64).to(torch::kBool);
 }
 
 void DQNAllocator::init_networks(int n_actions) {
@@ -877,6 +922,11 @@ std::string DQNAllocator::model_manifest(const std::string& engine) const {
     std::ostringstream manifest;
     manifest << "format=optimus_dqn_v1\nengine=" << engine << "\nstate_dim=" << state_dim_
              << "\nhidden=" << hidden_ << "\nactions=" << (actions_ ? actions_->size() : 0) << '\n';
+    if (routing_) {
+        manifest.precision(17);
+        manifest << "routing=fixed_model_live\n" << "model=" << routing_->model.name << '\n';
+        if (routing_->deadline_s) manifest << "deadline_s=" << *routing_->deadline_s << '\n';
+    }
     if (actions_) {
         for (size_t i = 0; i < actions_->size(); ++i)
             manifest << "action." << i << '=' << size_name((*actions_)[i].first)
@@ -964,6 +1014,19 @@ void DQNAllocator::reset_for_episode() {
 std::optional<AllocationDecision> DQNAllocator::allocate(
     const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& llm_pool,
     double current_time, const EnvObservation* env_state) {
+    std::vector<std::optional<Route>> routes;
+    std::vector<int> allowed;
+    if (routing_) {
+        if (!env_state || llm_pool.size() != 1 || llm_pool.front().name != routing_->model.name ||
+            llm_pool.front().size != routing_->model.size ||
+            llm_pool.front().base_speed != routing_->model.base_speed ||
+            llm_pool.front().capability != routing_->model.capability)
+            throw std::invalid_argument("Live DQN routing requires the batched engine and its configured fixed model");
+        routes = candidate_routes(prompt, gpus, current_time, *env_state);
+        for (size_t i = 0; i < routes.size(); ++i)
+            if (routes[i]) allowed.push_back(static_cast<int>(i));
+        if (allowed.empty()) return std::nullopt;
+    }
     if (!actions_) {
         actions_ = build_actions(llm_pool);
         init_networks(static_cast<int>(actions_->size()));
@@ -983,12 +1046,16 @@ std::optional<AllocationDecision> DQNAllocator::allocate(
     torch::Tensor q_values;
     std::uniform_real_distribution<double> uni(0.0, 1.0);
     if (!evaluation_mode && uni(rng_) < epsilon_) {
-        std::uniform_int_distribution<int> pick(0, static_cast<int>(actions_->size()) - 1);
-        action_idx = pick(rng_);
+        const size_t count = routing_ ? allowed.size() : actions_->size();
+        std::uniform_int_distribution<int> pick(0, static_cast<int>(count) - 1);
+        const int index = pick(rng_);
+        action_idx = routing_ ? allowed[index] : index;
     } else {
         torch::NoGradGuard no_grad;
         q_values = q_net_->forward(state_vec.unsqueeze(0));
-        action_idx = static_cast<int>(q_values.argmax(1).item<int64_t>());
+        auto eligible_values = routing_ ? q_values.masked_fill(
+            action_mask(routes).logical_not(), -std::numeric_limits<float>::infinity()) : q_values;
+        action_idx = static_cast<int>(eligible_values.argmax(1).item<int64_t>());
     }
 
     prev_state_vec_ = state_vec;
@@ -998,7 +1065,10 @@ std::optional<AllocationDecision> DQNAllocator::allocate(
     pending_decision_->dqn_action_idx = action_idx;
     pending_decision_->is_dqn = true;
 
-    auto decision = action_to_decision((*actions_)[action_idx], gpus, llm_pool, env_state);
+    auto decision = routing_
+        ? std::optional<AllocationDecision>(AllocationDecision(&gpus[routes[action_idx]->gpu_index],
+                                                                llm_pool.front()))
+        : action_to_decision((*actions_)[action_idx], gpus, llm_pool, env_state);
     if (action_trace_) {
         if (!q_values.defined()) {
             torch::NoGradGuard no_grad;
@@ -1035,6 +1105,8 @@ std::shared_ptr<DecisionSnapshot> DQNAllocator::arrival_state(
     const Prompt& prompt, const std::vector<GPU>& gpus, double time, const EnvObservation* observation) {
     auto snapshot = std::make_shared<DecisionSnapshot>();
     snapshot->dqn_state = state_vector(prompt, gpus, time, observation);
+    if (routing_ && observation)
+        snapshot->dqn_action_mask = action_mask(candidate_routes(prompt, gpus, time, *observation));
     snapshot->is_dqn = true;
     return snapshot;
 }
@@ -1045,7 +1117,8 @@ void DQNAllocator::observe_arrival_transition(
     if (evaluation_mode || !decision) return;
     auto next = done ? torch::zeros({state_dim_}, torch::kFloat32) : successor->dqn_state;
     store_transition(decision->dqn_state, decision->dqn_action_idx, reward, next,
-                     done, effective_gamma(elapsed));
+                     done, effective_gamma(elapsed),
+                     done ? torch::Tensor{} : successor->dqn_action_mask);
     train_step();
     epsilon_ = std::max(epsilon_min_, epsilon_ * epsilon_decay_);
 }
@@ -1106,11 +1179,13 @@ void DQNAllocator::end_episode() {
 }
 
 void DQNAllocator::store_transition(torch::Tensor s, int a, double r,
-                                    torch::Tensor s_next, bool done, double gamma) {
+                                    torch::Tensor s_next, bool done, double gamma,
+                                    torch::Tensor next_action_mask) {
     if (static_cast<int>(replay_.size()) >= replay_max_) {
         replay_.erase(replay_.begin());
     }
-    replay_.push_back(ReplayItem{std::move(s), a, r, std::move(s_next), done, gamma});
+    replay_.push_back(ReplayItem{std::move(s), a, r, std::move(s_next), done, gamma,
+                                 std::move(next_action_mask)});
 }
 
 void DQNAllocator::train_step() {
@@ -1124,7 +1199,7 @@ void DQNAllocator::train_step() {
         std::swap(idx[i], idx[pick(rng_)]);
     }
 
-    std::vector<torch::Tensor> states, next_states;
+    std::vector<torch::Tensor> states, next_states, next_masks;
     std::vector<int64_t> actions;
     std::vector<float> rewards, dones, gammas;
     states.reserve(batch_size_);
@@ -1137,6 +1212,10 @@ void DQNAllocator::train_step() {
         rewards.push_back(static_cast<float>(it.r));
         dones.push_back(it.done ? 1.0f : 0.0f);
         gammas.push_back(static_cast<float>(it.gamma));
+        if (routing_) {
+            next_masks.push_back(it.next_action_mask.defined() ? it.next_action_mask :
+                torch::zeros({static_cast<int64_t>(actions_->size())}, torch::kBool));
+        }
     }
 
     torch::Tensor s = torch::stack(states);
@@ -1153,8 +1232,14 @@ void DQNAllocator::train_step() {
     {
         torch::NoGradGuard no_grad;
         torch::Tensor next_online = q_net_->forward(s_next);
+        torch::Tensor valid;
+        if (routing_) {
+            valid = torch::stack(next_masks);
+            next_online = next_online.masked_fill(valid.logical_not(), -std::numeric_limits<float>::infinity());
+        }
         torch::Tensor next_actions = next_online.argmax(1, /*keepdim=*/true);
         torch::Tensor q_next = target_net_->forward(s_next).gather(1, next_actions).squeeze(1);
+        if (routing_) q_next = q_next.masked_fill(valid.any(1).logical_not(), 0.0);
         target = r + g * q_next * (1 - d);
     }
 
@@ -1180,8 +1265,9 @@ TrainingCurve train_learner(Allocator& allocator, int n_episodes, int n_prompts,
                             uint64_t seed, int n_small_gpus, int n_medium_gpus,
                             int n_large_gpus, const std::string& objective,
                             bool verbose, const std::string& engine,
-                            double mean_interarrival, const std::vector<LLM>& llm_pool) {
-    RewardWeights weights = RewardWeights::profile(objective);
+                            double mean_interarrival, const std::vector<LLM>& llm_pool,
+                            std::optional<RewardWeights> training_weights) {
+    RewardWeights weights = training_weights.value_or(RewardWeights::profile(objective));
     const bool quality_constrained_energy = objective == "energy_q93";
     constexpr double quality_floor = 0.93;
     constexpr double dual_step = 100.0;

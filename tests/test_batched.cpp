@@ -64,6 +64,73 @@ TEST(active_gpu_first_consolidates_in_the_batched_engine) {
     CHECK(least_results[0].gpu.id != least_results[1].gpu.id);
 }
 
+TEST(dqn_deadline_mask_filters_sleepers_and_keeps_fastest_fallback) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    auto gpus = create_gpu_pool(2, 1, 0);
+    const Prompt prompt{0, 0.0, 0.5, 256};
+    const FixedModelDqnRouting routing{pool.front(), 3.0};
+    DQNAllocator dqn(1.0, 1.0, 0.01, 0.95, 1e-3, 2, 100, 5, 8, 0.0, 42, routing);
+
+    EnvObservation env;
+    env.gpus[0].power_state = "waking";
+    env.gpus[0].wake_ready_at = 4.5;
+    env.gpus[1].power_state = "active";
+    env.gpus[1].active_remaining_tokens = {75.0};
+    env.gpus[2].power_state = "sleep";
+
+    const auto mask = dqn.arrival_state(prompt, gpus, 0.0, &env)->dqn_action_mask;
+    CHECK(mask.sum().item<int>() == 3);
+    CHECK(!mask[2].item<bool>());  // wake_sleeping
+    CHECK(!mask[4].item<bool>());  // gpu_medium
+    CHECK(dqn.allocate(prompt, gpus, pool, 0.0, &env)->gpu->id == 1);
+    dqn.evaluation_mode = true;
+    CHECK(dqn.allocate(prompt, gpus, pool, 0.0, &env)->gpu->id == 1);
+
+    env.gpus[1].power_state = "waking";
+    env.gpus[1].wake_ready_at = 4.0;
+    env.gpus[1].active_remaining_tokens.clear();
+    const auto fallback = dqn.arrival_state(prompt, gpus, 0.0, &env)->dqn_action_mask;
+    CHECK(fallback.sum().item<int>() == 1);
+    CHECK(fallback[0].item<bool>());
+    CHECK(dqn.allocate(prompt, gpus, pool, 0.0, &env)->gpu->id == 1);
+}
+
+TEST(dqn_masked_training_handles_successors_and_terminal_drain) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(1, 1, 1);
+    DQNAllocator dqn(0.3, 0.995, 0.01, 0.95, 1e-3, 2, 100, 5, 8, 0.0, 42,
+                     FixedModelDqnRouting{pool.front(), 3.0});
+    PromptGenerator gen(0.5, 0.2, 0.2, 256, 42);
+    auto requests = gen.generate(20);
+    BatchedSimulator training(gpus, pool);
+    CHECK(training.run(dqn, requests, true).size() == requests.size());
+    CHECK(dqn.replay_size() == requests.size());
+    CHECK(training.arrival_transitions.back().terminal);
+    dqn.reset_for_episode();
+    dqn.evaluation_mode = true;
+    BatchedSimulator evaluation(gpus, pool);
+    const auto results = evaluation.run(dqn, requests);
+    CHECK(results.size() == requests.size());
+    for (const auto& job : results) CHECK(job.latency <= 3.0);
+}
+
+TEST(batched_deadline_miss_penalty_is_charged_once_on_completion) {
+    RewardWeights weights;
+    weights.energy = weights.latency = weights.quality_loss = 0.0;
+    weights.deadline_s = 0.12;
+    weights.deadline_miss_penalty = 100.0;
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const std::vector<Prompt> prompts{{0, 0.0, 0.5, 16}, {1, 0.2, 0.5, 1024}};
+    BatchedSimulator sim(create_gpu_pool(1, 0, 0), pool, BatchedConfig{weights});
+    AlwaysSmallAllocator allocator;
+    const auto results = sim.run(allocator, prompts);
+    CHECK(results.size() == 2);
+    CHECK_CLOSE(results[0].reward, 0.0, 1e-9);
+    CHECK_CLOSE(results[1].reward, -100.0, 1e-9);
+    CHECK_CLOSE(sim.arrival_transitions.front().service_cost, 0.0, 1e-9);
+    CHECK_CLOSE(sim.arrival_transitions.back().service_cost, 100.0, 1e-9);
+}
+
 TEST(finite_horizon_distinguishes_identical_fleets_at_different_stages) {
     QLearningAllocator learner;
     learner.set_finite_horizon(3);

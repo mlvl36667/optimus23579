@@ -93,7 +93,7 @@ for load in light moderate heavy; do
 done
 ```
 
-| Mean requests/s | `least_loaded` (J/request) | `active_gpu_first` (J/request) | DQN (J/request) |
+| Mean requests/s | `least_loaded` (J/request) | `active_gpu_first` (J/request) | Legacy DQN (J/request) |
 | ---: | ---: | ---: | ---: |
 | 1 | 115.70 | 154.92 | **112.73** |
 | 5 | 62.05 | 40.60 | **39.63** |
@@ -105,6 +105,29 @@ on 26.7% of requests. The other runs met the target for every request. All
 runs completed all requests with the same simulated quality. These results
 come from one simulated evaluation stream per rate. Each JSON report includes
 energy per request, p95 latency, deadline miss rate, and dropped requests.
+
+The fixed-model presets also support incremental DQN routing changes. `live`
+uses predicted completion times from the current queue and power state. `masked`
+adds the 3 s action mask during training and evaluation, with the fastest route
+as a fallback. `penalized` also charges 100 reward units per actual miss during
+training. Each policy is evaluated with the same metrics and energy objective.
+
+```bash
+for variant in legacy live masked penalized; do
+  OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
+    ./build-cpu/llm_benchmark --config fixed_small_routing_heavy \
+    --dqn-routing "$variant" --eval-streams 5 --outdir benchmarks/dqn-routing || exit 1
+done
+```
+
+`evaluation_streams` lists all held-out seeds and per-stream metrics. The
+original `final_metrics` field reports the first stream. The updated routing
+modes apply to the fixed-model batched presets.
+
+Across five streams at 12.5 requests/s, `live` reduced DQN energy from 31.94
+to 22.93 J/request and deadline misses from 178/750 to 0/750. The
+`active_gpu_first` baseline matched both results. The masked and penalized
+variants also met every deadline and averaged 28.15 J/request.
 
 ### Energy budget and shadow price
 

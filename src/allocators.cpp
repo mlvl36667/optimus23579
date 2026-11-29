@@ -101,6 +101,16 @@ GPU* pick_gpu(const std::vector<GPU*>& candidates, const EnvObservation* env) {
 }
 }  // namespace
 
+double predict_fixed_model_latency(const Prompt& prompt, const GPU& gpu, const LLM& model,
+                                   double current_time, const GPUObservation& state) {
+    double ready_delay = 0.0;
+    if (state.power_state == "sleep") ready_delay = gpu.wake_up_latency();
+    if (state.power_state == "waking")
+        ready_delay = std::max(0.0, state.wake_ready_at - current_time);
+    return current_time - prompt.arrival_time + ready_delay + predict_service_time(
+        gpu, model, state, compute_output_tokens(prompt, model), gpu.kv_cache_slots(model));
+}
+
 std::vector<AllocationDecision> valid_pairs(std::vector<GPU>& gpus,
                                             const std::vector<LLM>& llm_pool) {
     std::vector<AllocationDecision> pairs;
@@ -299,7 +309,6 @@ std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
         throw std::invalid_argument("active_gpu_first requires the batched engine and one fixed model");
 
     const LLM& model = pool.front();
-    const int tokens = compute_output_tokens(prompt, model);
     GPU* best = nullptr;
     std::tuple<int, double, int> best_rank;
     for (GPU& gpu : gpus) {
@@ -309,12 +318,7 @@ std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
 
         const int capacity = gpu.kv_cache_slots(model);
         if (capacity <= 0) continue;
-        double ready_delay = 0.0;
-        if (state->power_state == "sleep") ready_delay = gpu.wake_up_latency();
-        if (state->power_state == "waking")
-            ready_delay = std::max(0.0, state->wake_ready_at - current_time);
-        const double latency = current_time - prompt.arrival_time + ready_delay +
-            predict_service_time(gpu, model, *state, tokens, capacity);
+        const double latency = predict_fixed_model_latency(prompt, gpu, model, current_time, *state);
 
         // Free slots on busy GPUs first, then idle, already waking, and asleep.
         // If no immediate admission meets the target, prefer earlier completion.

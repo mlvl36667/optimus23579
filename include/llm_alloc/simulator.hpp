@@ -106,6 +106,8 @@ struct RewardWeights {
     double quality_loss = 2.0;
     double min_quality = 0.0;
     double min_quality_penalty = 50.0;
+    double deadline_s = 0.0;
+    double deadline_miss_penalty = 0.0;
 
     static RewardWeights profile(const std::string& name);
 };

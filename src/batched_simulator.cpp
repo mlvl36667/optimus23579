@@ -220,6 +220,13 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         }
     };
 
+    const auto service_cost = [&](double latency, double quality) {
+        const auto& w = cfg.reward_weights;
+        return w.latency * latency + w.quality_loss * (1.0 - quality) +
+            w.min_quality_penalty * std::max(0.0, w.min_quality - quality) +
+            (w.deadline_s > 0.0 && latency > w.deadline_s ? w.deadline_miss_penalty : 0.0);
+    };
+
     // helper: make a JobResult from a finished sequence
     auto make_result = [&](const Sequence& seq, GPU& gpu, double end_time) -> JobResult {
         const RewardWeights& w = cfg.reward_weights;
@@ -232,12 +239,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         double quality = compute_quality(prompt, llm);
         double quality_loss = 1.0 - quality;
 
-        double quality_penalty = 0.0;
-        if (w.min_quality > 0 && quality < w.min_quality) {
-            quality_penalty = w.min_quality_penalty * (w.min_quality - quality);
-        }
-        double reward = -(w.latency * latency + w.energy * energy +
-                          w.quality_loss * quality_loss + quality_penalty);
+        double reward = -(w.energy * energy + service_cost(latency, quality));
 
         JobResult r;
         r.prompt = prompt;
@@ -288,10 +290,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
                 results.push_back(result);
                 interval_quality_sum += result.quality;
                 ++interval_quality_count;
-                const auto& weights = cfg.reward_weights;
-                interval_service_cost += weights.latency * result.latency +
-                    weights.quality_loss * result.quality_loss + weights.min_quality_penalty *
-                    std::max(0.0, weights.min_quality - result.quality);
+                interval_service_cost += service_cost(result.latency, result.quality);
                 it = st.active.erase(it);
             } else {
                 ++it;
@@ -315,6 +314,8 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
             if (!decision.has_value() || decision->gpu == nullptr ||
                 !decision->llm.fits_on(*decision->gpu)) {
                 dropped++;
+                if (cfg.reward_weights.deadline_s > 0.0)
+                    interval_service_cost += cfg.reward_weights.deadline_miss_penalty;
                 continue;
             }
             GPUState& st = states.at(decision->gpu->id);

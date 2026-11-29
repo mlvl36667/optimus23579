@@ -15,6 +15,10 @@ namespace llm_alloc {
 std::vector<AllocationDecision> valid_pairs(std::vector<GPU>& gpus,
                                             const std::vector<LLM>& llm_pool);
 
+// End-to-end latency on a GPU serving a single fixed model, assuming no future arrivals.
+double predict_fixed_model_latency(const Prompt& prompt, const GPU& gpu, const LLM& model,
+                                   double current_time, const GPUObservation& state);
+
 // --- RandomAllocator ---
 class RandomAllocator : public Allocator {
 public:
