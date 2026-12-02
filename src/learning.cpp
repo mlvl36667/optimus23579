@@ -1156,7 +1156,55 @@ torch::Tensor DQNAllocator::state_vector(const Prompt& prompt,
     for (double v : load_feats) vec.push_back(static_cast<float>(v));
     for (double v : power_feats) vec.push_back(static_cast<float>(v));
     for (double v : tier_batch_feats) vec.push_back(static_cast<float>(v));
+    if (gpu_features_) {
+        // Four features per GPU in id order (the fleet is fixed per run).
+        const double timeout = std::max(1e-9, physics().sleep_timeout);
+        if (env_state == nullptr) {
+            vec.resize(vec.size() + 4 * gpus.size(), 0.0f);
+        } else {
+            for (const auto& entry : env_state->gpus) {
+                const GPUObservation& o = entry.second;
+                const double load = o.capacity > 0
+                    ? std::min(1.0, static_cast<double>(o.active_count + o.waiting_count) / o.capacity) : 0.0;
+                double until_sleep = 1.0;  // busy or waking: the sleep clock is not running
+                if (o.power_state == "sleep") until_sleep = 0.0;
+                else if (o.power_state == "idle")
+                    until_sleep = std::clamp((timeout - (current_time - o.idle_since)) / timeout, 0.0, 1.0);
+                vec.push_back(static_cast<float>(load));
+                vec.push_back(o.power_state == "sleep" ? 1.0f : 0.0f);
+                vec.push_back(o.power_state == "waking" ? 1.0f : 0.0f);
+                vec.push_back(static_cast<float>(until_sleep));
+            }
+        }
+    }
     return torch::tensor(vec, torch::kFloat32);
+}
+
+void DQNAllocator::set_gpu_features(bool on) {
+    if (q_net_ || ext_net_) throw std::logic_error("Set DQN GPU features before the first allocation");
+    gpu_features_ = on;
+}
+
+void DQNAllocator::set_explore_agf(double p) {
+    if (!(p >= 0.0 && p <= 1.0)) throw std::invalid_argument("explore_agf must be in [0, 1]");
+    if (p > 0.0 && (!routing_ || !routing_->joint_models.empty()))
+        throw std::invalid_argument("Active-GPU-first exploration needs fixed-model live routing");
+    explore_agf_ = p;
+}
+
+int DQNAllocator::agf_action(const Prompt& prompt, const std::vector<GPU>& gpus, double time,
+                             const EnvObservation& env, const std::vector<std::optional<Route>>& routes,
+                             const std::vector<int>& allowed) const {
+    const double target = routing_->deadline_s.value_or(std::numeric_limits<double>::infinity());
+    const auto choice = active_gpu_first_choice(prompt, gpus, routing_->model, time, env, target);
+    if (!choice) return -1;
+    int matched = -1;
+    for (int a : allowed) {
+        if (routes[a]->gpu_index != choice->index) continue;
+        if (matched < 0) matched = a;
+        if (static_cast<size_t>(a) >= kGpuStrategies.size()) return a;  // the hybrid AGF action
+    }
+    return matched;
 }
 
 void DQNAllocator::reset_for_episode() {
@@ -1196,6 +1244,7 @@ std::optional<AllocationDecision> DQNAllocator::allocate(
             if (routing_->joint_models.empty()) actions_->emplace_back(routing_->model.size, "active_gpu_first");
             for (const LLM& model : routing_->joint_models) actions_->emplace_back(model.size, "active_gpu_first");
         }
+        if (gpu_features_) state_dim_ = 18 + 4 * static_cast<int>(gpus.size());
         init_networks(static_cast<int>(actions_->size()));
     }
     write_action_trace_header();
@@ -1239,10 +1288,17 @@ std::optional<AllocationDecision> DQNAllocator::allocate(
     torch::Tensor q_values;
     std::uniform_real_distribution<double> uni(0.0, 1.0);
     if (!evaluation_mode && uni(rng_) < epsilon_) {
-        const size_t count = routing_ ? allowed.size() : actions_->size();
-        std::uniform_int_distribution<int> pick(0, static_cast<int>(count) - 1);
-        const int index = pick(rng_);
-        action_idx = routing_ ? allowed[index] : index;
+        int guided = -1;
+        if (explore_agf_ > 0.0 && uni(rng_) < explore_agf_)
+            guided = agf_action(prompt, gpus, current_time, *env_state, routes, allowed);
+        if (guided >= 0) {
+            action_idx = guided;
+        } else {
+            const size_t count = routing_ ? allowed.size() : actions_->size();
+            std::uniform_int_distribution<int> pick(0, static_cast<int>(count) - 1);
+            const int index = pick(rng_);
+            action_idx = routing_ ? allowed[index] : index;
+        }
     } else {
         torch::NoGradGuard no_grad;
         q_values = q_values_of(state_vec.unsqueeze(0), false);

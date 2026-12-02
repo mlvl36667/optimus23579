@@ -52,6 +52,9 @@ struct Config {
     std::optional<double> min_quality;  // overrides the objective's quality floor
     DqnExtensions dqn_ext;              // dueling / n-step / PER / QR / CQL
     int teacher_episodes = 0;           // leading episodes learned from the heuristic
+    bool gpu_features = false;          // per-GPU DQN state features
+    double explore_agf = 0.0;           // share of exploratory steps that follow Active-GPU-first
+    std::optional<double> epsilon_min;  // DQN exploration floor (default 0.01)
 };
 
 std::map<std::string, Config> make_configs() {
@@ -199,6 +202,9 @@ std::string run_benchmark(const std::string& name, Config cfg,
                                               cfg.dqn_replay_size, 50, cfg.dqn_hidden, cfg.beta_d,
                                               cfg.seed, routing);
     dqn->set_extensions(cfg.dqn_ext);
+    dqn->set_gpu_features(cfg.gpu_features);
+    if (cfg.explore_agf > 0.0) dqn->set_explore_agf(cfg.explore_agf);
+    if (cfg.epsilon_min) dqn->set_epsilon_min(*cfg.epsilon_min);
     DQNAllocator* const dqn_learner = dqn.get();
     learners.emplace_back("dqn", std::move(dqn));
 
@@ -365,6 +371,9 @@ std::string run_benchmark(const std::string& name, Config cfg,
                              {"batch_slowdown", physics().batch_slowdown}};
         result["credit"] = {{"decision_service", credit_options().decision_service},
                             {"request_energy", credit_options().request_energy}};
+        result["gpu_features"] = cfg.gpu_features;
+        result["exploration"] = {{"explore_agf", cfg.explore_agf},
+                                 {"epsilon_min", cfg.epsilon_min.value_or(0.01)}};
         result["evaluation_seed"] = first_evaluation_seed;
         const auto& ext = cfg.dqn_ext;
         result["dqn_extensions"] = {{"dueling", ext.dueling}, {"n_step", ext.n_step},
@@ -449,7 +458,8 @@ int main(int argc, char** argv) {
     std::optional<BurstProfile> burst_override;
     std::optional<int> prompts_override, episodes_override;
     std::optional<double> beta_d_override, min_quality_override;
-    bool mask_free_slot = false, hybrid_actions = false;
+    bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
+    std::optional<double> explore_agf, epsilon_min;
     DqnExtensions dqn_ext;
     std::optional<int> teacher_episodes;
     bool dqn_ext_set = false;
@@ -470,7 +480,8 @@ int main(int argc, char** argv) {
                     "                       [--teacher-episodes K [--cql-alpha A]]\n"
                     "                       [--bursts PEAK_FACTOR BURST_FRACTION MEAN_BURST_S]\n"
                     "  Physics sensitivity: [--wake-scale X] [--sleep-timeout S] [--batch-slowdown C]\n"
-                    "  Reward credit:       [--decision-credit] [--request-energy]\n");
+                    "  Reward credit:       [--decision-credit] [--request-energy]\n"
+                    "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n");
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -494,6 +505,15 @@ int main(int argc, char** argv) {
         else if (s == "--mask-free-slot") mask_free_slot = true;
         else if (s == "--hybrid-actions") hybrid_actions = true;
         else if (s == "--decision-credit") credit_options().decision_service = true;
+        else if (s == "--gpu-features") gpu_features = true;
+        else if ((s == "--explore-agf" || s == "--epsilon-min") && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value) || value > 1.0) {
+                std::fprintf(stderr, "%s requires a number in (0, 1]\n", s.c_str());
+                return 1;
+            }
+            (s == "--explore-agf" ? explore_agf : epsilon_min) = value;
+        }
         else if (s == "--request-energy") credit_options().request_energy = true;
         else if (s == "--dueling") { dqn_ext.dueling = true; dqn_ext_set = true; }
         else if (s == "--per") { dqn_ext.prioritized = true; dqn_ext_set = true; }
@@ -596,7 +616,7 @@ int main(int argc, char** argv) {
     const bool overrides = interarrival_override || target_override || burst_override ||
                            prompts_override || episodes_override || beta_d_override || min_quality_override || dqn_ext_set ||
                            mask_free_slot ||
-                           hybrid_actions;
+                           hybrid_actions || gpu_features || explore_agf || epsilon_min;
     const bool routing_experiment = routing_name != "legacy" || evaluation_streams != 1 || training_seed ||
                                     record_trace || overrides;
     if (routing_experiment && (run_all || !configs.contains(config_name) ||
@@ -636,6 +656,13 @@ int main(int argc, char** argv) {
         cfg.dqn_ext = dqn_ext;
         cfg.mask_free_slot = mask_free_slot;
         cfg.hybrid_actions = hybrid_actions;
+        cfg.gpu_features = gpu_features;
+        cfg.explore_agf = explore_agf.value_or(0.0);
+        cfg.epsilon_min = epsilon_min;
+        if (cfg.explore_agf > 0.0 && (routing_name == "legacy" || cfg.joint)) {
+            std::fprintf(stderr, "--explore-agf needs fixed-model live DQN routing\n");
+            return 1;
+        }
         std::filesystem::create_directories(outdir);
         run_benchmark(config_name, cfg, outdir, routing_name, evaluation_streams, training_seed, record_trace);
         return 0;

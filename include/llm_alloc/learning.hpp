@@ -302,6 +302,16 @@ public:
     // decisions (offline data; CQL applies). Requires live routing.
     void set_teacher(Allocator* teacher) { teacher_ = teacher; }
     void set_epsilon(double epsilon) { epsilon_ = epsilon; }
+    void set_epsilon_min(double epsilon_min) { epsilon_min_ = epsilon_min; }
+    // Per-GPU state features (occupancy, asleep, waking, time left until the
+    // idle GPU falls asleep); configure before the first allocation.
+    void set_gpu_features(bool on);
+    bool gpu_features() const { return gpu_features_; }
+    // Exploration guided by Active-GPU-first: an exploratory step follows the
+    // heuristic's placement with probability p (when an allowed action
+    // reproduces it), otherwise a uniformly random allowed action.
+    void set_explore_agf(double p);
+    double explore_agf() const { return explore_agf_; }
     uint64_t teacher_matched() const { return teacher_matched_; }
     uint64_t teacher_unmatched() const { return teacher_unmatched_; }
 
@@ -383,6 +393,11 @@ private:
     double max_priority_ = 1.0;
     std::deque<PendingStep> n_step_queue_;
     Allocator* teacher_ = nullptr;
+    bool gpu_features_ = false;
+    double explore_agf_ = 0.0;
+    int agf_action(const Prompt& prompt, const std::vector<GPU>& gpus, double time,
+                   const EnvObservation& env, const std::vector<std::optional<Route>>& routes,
+                   const std::vector<int>& allowed) const;
     uint64_t teacher_matched_ = 0, teacher_unmatched_ = 0;
     std::shared_ptr<torch::optim::Adam> optimizer_;
 

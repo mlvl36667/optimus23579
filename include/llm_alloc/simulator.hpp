@@ -34,6 +34,7 @@ struct GPUObservation {
     int capacity = 0;
     int waiting_count = 0;
     double wake_ready_at = 0.0;
+    double idle_since = 0.0;                 // start of the current idle spell (power_state "idle")
     std::vector<double> active_remaining_tokens;
     std::vector<int> waiting_tokens;
 

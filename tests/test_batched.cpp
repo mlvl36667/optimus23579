@@ -390,6 +390,60 @@ TEST(request_energy_credit_preserves_total_energy_and_trains_dqn) {
                         [](const ArrivalTransitionMetrics& tr) { return tr.terminal; }) == 1);
 }
 
+TEST(dqn_gpu_features_expose_time_until_sleep) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    auto gpus = create_gpu_pool(1, 1, 0);
+    DQNAllocator dqn(0.3, 0.995, 0.01, 0.95, 1e-3, 2, 100, 5, 8, 0.0, 42,
+                     FixedModelDqnRouting{pool.front(), 3.0});
+    dqn.set_gpu_features(true);
+    EnvObservation env;
+    env.time = 10.0;
+    GPUObservation idle;
+    idle.gpu_id = gpus[0].id; idle.vram = gpus[0].vram; idle.power_state = "idle";
+    idle.capacity = 8; idle.idle_since = 10.0 - 0.4 * physics().sleep_timeout;
+    GPUObservation busy;
+    busy.gpu_id = gpus[1].id; busy.vram = gpus[1].vram; busy.power_state = "active";
+    busy.capacity = 32; busy.active_count = 8; busy.waiting_count = 8;
+    env.gpus.emplace(idle.gpu_id, idle);
+    env.gpus.emplace(busy.gpu_id, busy);
+    Prompt prompt{0, 10.0, 0.5, 64};
+    const auto vec = dqn.state_vector(prompt, gpus, 10.0, &env);
+    CHECK(vec.size(0) == 18 + 8);
+    auto v = vec.accessor<float, 1>();
+    CHECK_CLOSE(v[18], 0.0, 1e-6);   // idle GPU: empty
+    CHECK_CLOSE(v[21], 0.6, 1e-5);   // 60 % of the timeout left
+    CHECK_CLOSE(v[22], 0.5, 1e-6);   // busy GPU: 16 of 32 slots
+    CHECK_CLOSE(v[25], 1.0, 1e-6);   // busy: sleep clock not running
+
+    // Trains end to end with the wider state.
+    PromptGenerator gen(0.5, 0.2, 0.05, 256, 3);
+    BatchedSimulator sim(gpus, pool);
+    CHECK(sim.run(dqn, gen.generate(30), true).size() == 30);
+    CHECK(dqn.state_dim() == 26);
+}
+
+TEST(dqn_agf_exploration_reproduces_active_gpu_first) {
+    // With epsilon 1 and explore_agf 1 every training decision follows AGF,
+    // so the fleet's energy matches the heuristic's on the same stream.
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(2, 2, 1);
+    PromptGenerator gen(0.5, 0.2, 0.02, 256, 11);
+    const auto requests = gen.generate(200);
+    ActiveGpuFirstAllocator agf(3.0);
+    BatchedSimulator reference(gpus, pool);
+    const auto expected = reference.run(agf, requests);
+    DQNAllocator dqn(1.0, 1.0, 1.0, 0.95, 1e-3, 2, 100, 5, 8, 0.0, 42,
+                     FixedModelDqnRouting{pool.front(), 3.0, true, true});
+    dqn.set_explore_agf(1.0);
+    BatchedSimulator guided(gpus, pool);
+    const auto got = guided.run(dqn, requests, true);
+    CHECK(got.size() == expected.size());
+    double e_expected = 0.0, e_got = 0.0;
+    for (const auto& r : expected) e_expected += r.energy;
+    for (const auto& r : got) e_got += r.energy;
+    CHECK_CLOSE(e_got, e_expected, 1e-9 * e_expected);
+}
+
 TEST(finite_horizon_distinguishes_identical_fleets_at_different_stages) {
     QLearningAllocator learner;
     learner.set_finite_horizon(3);

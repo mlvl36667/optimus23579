@@ -86,6 +86,7 @@ EnvObservation observe(const std::map<int, GPUState>& states, double t, bool que
         go.capacity = st.capacity();
         go.waiting_count = static_cast<int>(st.waiting.size());
         go.wake_ready_at = st.wake_ready_at;
+        go.idle_since = st.idle_since;
         if (queue_details) {
             for (const Sequence& seq : st.active)
                 go.active_remaining_tokens.push_back(seq.target_tokens - seq.generated);
