@@ -321,7 +321,10 @@ std::vector<Prompt> PromptGenerator::generate(int n) {
         // round to 4 decimals (matches Python round(diff, 4))
         p.difficulty = std::round(diff * 10000.0) / 10000.0;
         p.input_tokens = tokens;
-        if (schedule_) p.phase = static_cast<int>(schedule_->at(clock_ + schedule_offset_).phase);
+        if (schedule_) {
+            p.phase = static_cast<int>(schedule_->at(clock_ + schedule_offset_).phase);
+            p.cycle_time = std::fmod(clock_ + schedule_offset_, schedule_->period());
+        }
         prompts.push_back(p);
     }
     return prompts;

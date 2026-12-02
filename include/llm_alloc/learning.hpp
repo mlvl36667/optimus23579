@@ -432,8 +432,12 @@ struct MetaSwitchOptions {
     double epsilon = 1.0;           // initial, decays per episode
     double epsilon_decay = 0.98;
     double epsilon_min = 0.02;
-    double min_alpha = 0.05;        // step size max(min_alpha, 1 / visits)
+    double min_alpha = 0.01;        // step size max(min_alpha, 1 / visits)
     int default_arm = 0;            // used in a state never seen in training
+    // Load forecast: when > 0 and the workload follows a rate schedule, the
+    // second state feature is the scheduled rate forecast_s seconds ahead
+    // (a time-of-day forecast) instead of the arrival rate of the last 20 s.
+    double forecast_s = 0.0;
 };
 
 class MetaSwitchAllocator : public Allocator {
@@ -491,6 +495,27 @@ private:
     std::vector<Segment> segments_;
     std::vector<uint64_t> routed_per_arm_;
     std::shared_ptr<DecisionSnapshot> pending_;
+};
+
+// Clairvoyant reference for non-stationary load: knows the rate schedule and
+// runs arm phase_arm[p] while the schedule is lead_s seconds into phase p (so
+// it can switch, e.g. wake GPUs, ahead of a phase). It pays for every switch
+// like any policy, so unlike the per-phase best-heuristic splice, its cost is
+// achievable.
+class ScheduledSwitchAllocator : public Allocator {
+public:
+    ScheduledSwitchAllocator(MetaSwitchAllocator::ArmFactory arms, std::vector<int> phase_arm, double lead_s);
+    std::optional<AllocationDecision> allocate(
+        const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
+        const EnvObservation*) override;
+    std::string name() const override { return "switch_oracle"; }
+    bool needs_queue_details() const override { return true; }
+    void reset_for_episode() override { arms_ = make_arms_(); }
+private:
+    MetaSwitchAllocator::ArmFactory make_arms_;
+    std::vector<std::unique_ptr<Allocator>> arms_;
+    std::vector<int> phase_arm_;
+    double lead_s_;
 };
 
 inline bool torch_available() { return true; }

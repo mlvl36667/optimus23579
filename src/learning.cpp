@@ -1224,7 +1224,10 @@ std::optional<AllocationDecision> MetaSwitchAllocator::allocate(
         const auto recent = std::count_if(arrivals_.begin(), arrivals_.end(),
                                           [&](double t) { return t >= current_time - 2.0; });
         const double rate_short = recent / 2.0;
-        const double rate_long = arrivals_.size() / std::clamp(current_time, 2.0, 20.0);
+        double rate_long = arrivals_.size() / std::clamp(current_time, 2.0, 20.0);
+        const auto& schedule = workload().schedule;
+        if (opt_.forecast_s > 0.0 && schedule && prompt.cycle_time >= 0.0)
+            rate_long = schedule->at(prompt.cycle_time + opt_.forecast_s).rate;
         double awake = 0.0;
         if (env_state && !env_state->gpus.empty()) {
             for (const auto& kv : env_state->gpus) awake += kv.second.power_state != "sleep";
@@ -1267,6 +1270,24 @@ void MetaSwitchAllocator::observe_arrival_transition(const std::shared_ptr<Decis
     seg.reward += reward;
     ++seg.delivered;
     try_learn(decision->meta_segment);
+}
+
+ScheduledSwitchAllocator::ScheduledSwitchAllocator(MetaSwitchAllocator::ArmFactory arms,
+                                                   std::vector<int> phase_arm, double lead_s)
+    : make_arms_(std::move(arms)), arms_(make_arms_()), phase_arm_(std::move(phase_arm)), lead_s_(lead_s) {
+    for (int arm : phase_arm_)
+        if (arm < 0 || arm >= static_cast<int>(arms_.size()))
+            throw std::invalid_argument("ScheduledSwitchAllocator: arm out of range");
+}
+
+std::optional<AllocationDecision> ScheduledSwitchAllocator::allocate(
+    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& llm_pool,
+    double current_time, const EnvObservation* env_state) {
+    const auto& schedule = workload().schedule;
+    if (!schedule || prompt.cycle_time < 0.0 || schedule->phases.size() != phase_arm_.size())
+        throw std::logic_error("ScheduledSwitchAllocator needs prompts from its rate schedule");
+    const size_t phase = schedule->at(prompt.cycle_time + lead_s_).phase;
+    return arms_[phase_arm_[phase]]->allocate(prompt, gpus, llm_pool, current_time, env_state);
 }
 
 void MetaSwitchAllocator::end_episode() {

@@ -98,6 +98,7 @@ struct Prompt {
     int input_tokens = 0;
     int output_tokens = 0;         // filled after allocation
     int phase = -1;                // rate-schedule phase at arrival (-1: no schedule)
+    double cycle_time = -1.0;      // position in the schedule's cycle, s (the "time of day")
     // assigned_gpu / assigned_llm are not needed by the simulators (they carry
     // the decision separately), so they are omitted here.
 };

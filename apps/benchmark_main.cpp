@@ -382,6 +382,48 @@ std::string run_benchmark(const std::string& name, Config cfg,
         training_curves[lr.first] = curve_to_json(curve);
     }
 
+    // Clairvoyant scheduled switch (an achievable reference for the
+    // meta-controller): per schedule phase the best arm, with a common lead
+    // time, found by coordinate descent on the validation streams.
+    json switch_oracle;
+    if (cfg.meta && workload().schedule) {
+        const size_t n_phases = workload().schedule->phases.size();
+        const int k = meta_learner->n_arms();
+        std::vector<int> best_map;
+        double best_lead = 0.0, best_score = -std::numeric_limits<double>::infinity();
+        for (double lead : {0.0, 5.0, 10.0}) {
+            auto score_of = [&](const std::vector<int>& map) {
+                ScheduledSwitchAllocator candidate(meta_arms, map, lead);
+                return validate(candidate);
+            };
+            std::vector<int> map(n_phases, 0);
+            double score = -std::numeric_limits<double>::infinity();
+            for (int a = 0; a < k; ++a) {
+                std::vector<int> uniform(n_phases, a);
+                if (const double v = score_of(uniform); v > score) score = v, map = uniform;
+            }
+            for (int pass = 0; pass < 2; ++pass) {
+                bool improved = false;
+                for (size_t p = 0; p < n_phases; ++p) {
+                    for (int a = 0; a < k; ++a) {
+                        if (a == map[p]) continue;
+                        auto trial = map;
+                        trial[p] = a;
+                        if (const double v = score_of(trial); v > score) score = v, map = trial, improved = true;
+                    }
+                }
+                if (!improved) break;
+            }
+            std::printf("  switch_oracle lead %.0f s: validation reward %.3f\n", lead, score);
+            if (score > best_score) best_score = score, best_map = map, best_lead = lead;
+        }
+        switch_oracle = {{"lead_s", best_lead}, {"validation_mean_reward", best_score},
+                         {"phase_arm", json::array()}};
+        for (int a : best_map) switch_oracle["phase_arm"].push_back(meta_learner->arm_names()[a]);
+        learners.emplace_back("switch_oracle",
+                              std::make_unique<ScheduledSwitchAllocator>(meta_arms, best_map, best_lead));
+    }
+
     // --- Final evaluation ---
     std::printf("\n  Final evaluation...\n");
     auto make_sim_eval = [&](Allocator& alloc, const std::vector<Prompt>& eval_prompts) -> Evaluation {
@@ -581,6 +623,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
                                   {"q", q}});
             }
             result["meta"]["policy"] = policy;
+            result["meta"]["forecast_s"] = o.forecast_s;
+            if (!switch_oracle.is_null()) result["switch_oracle"] = switch_oracle;
         }
         if (cfg.select_every > 0)
             result["checkpoint_selection"] = {{"every_episodes", cfg.select_every},
@@ -699,7 +743,7 @@ int main(int argc, char** argv) {
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
                     "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
                     "                       [--rate-schedule RATE:SECONDS,...]\n"
-                    "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S]]\n"
+                    "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S] [--meta-forecast S]]\n"
                     "  Checkpoints:         [--select-every K [--validation-streams N]]\n");
     };
 
@@ -760,6 +804,11 @@ int main(int argc, char** argv) {
                 return 1;
             }
             (s == "--meta-period" ? meta_options.period_s : meta_options.beta) = value;
+        } else if (s == "--meta-forecast" && i + 1 < argc) {
+            if (!parse_positive(argv[++i], meta_options.forecast_s)) {
+                std::fprintf(stderr, "--meta-forecast requires a positive number of seconds\n");
+                return 1;
+            }
         } else if ((s == "--meta-episodes" || s == "--select-every" || s == "--validation-streams") && i + 1 < argc) {
             const std::string value = argv[++i];
             int count = 0;

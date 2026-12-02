@@ -1338,6 +1338,7 @@ TEST(meta_switch_learns_from_deferred_credit_and_prefers_the_cheaper_arm) {
     const std::vector<LLM> pool{default_llm_pool().front()};
     MetaSwitchOptions options;
     options.epsilon_decay = 0.85;
+    options.min_alpha = 0.05;
     MetaSwitchAllocator meta([] {
         std::vector<std::unique_ptr<Allocator>> arms;
         arms.push_back(std::make_unique<LeastLoadedAllocator>(true));  // keeps every GPU awake
@@ -1394,4 +1395,34 @@ TEST(dqn_weights_round_trip_restores_the_policy) {
     CHECK(dqn.weights() != saved);
     dqn.set_weights(saved);
     CHECK(dqn.weights() == saved);
+}
+
+TEST(scheduled_switch_follows_the_cycle_time_of_each_prompt) {
+    workload().schedule = RateSchedule::parse("20:10,80:10");
+    PromptGenerator gen(0.5, 0.2, 1.0, 256, 5);
+    const auto prompts = gen.generate(600);
+    for (const auto& p : prompts) {
+        CHECK(p.cycle_time >= 0.0 && p.cycle_time < 20.0);
+        CHECK(static_cast<int>(workload().schedule->at(p.cycle_time).phase) == p.phase);
+    }
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    auto arms = [] {
+        std::vector<std::unique_ptr<Allocator>> a;
+        a.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        a.push_back(std::make_unique<EarliestCompletionAllocator>());
+        return a;
+    };
+    // An all-AGF schedule is exactly AGF.
+    ScheduledSwitchAllocator same(arms, {0, 0}, 5.0);
+    ActiveGpuFirstAllocator agf(3.0);
+    BatchedSimulator s1(create_gpu_pool(2, 2, 1), pool), s2(create_gpu_pool(2, 2, 1), pool);
+    double e1 = 0.0, e2 = 0.0;
+    for (const auto& r : s1.run(agf, prompts)) e1 += r.energy;
+    same.reset_for_episode();
+    for (const auto& r : s2.run(same, prompts)) e2 += r.energy;
+    workload().schedule.reset();
+    CHECK_CLOSE(e2, e1, 1e-9 * e1);
+    bool rejected = false;
+    try { ScheduledSwitchAllocator bad(arms, {0, 2}, 0.0); } catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
 }
