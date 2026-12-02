@@ -363,6 +363,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
                                 {"mean_burst_s", cfg.bursts->mean_burst_s}};
         result["physics"] = {{"wake_scale", physics().wake_scale}, {"sleep_timeout_s", physics().sleep_timeout},
                              {"batch_slowdown", physics().batch_slowdown}};
+        result["credit"] = {{"decision_service", credit_options().decision_service},
+                            {"request_energy", credit_options().request_energy}};
         result["evaluation_seed"] = first_evaluation_seed;
         const auto& ext = cfg.dqn_ext;
         result["dqn_extensions"] = {{"dueling", ext.dueling}, {"n_step", ext.n_step},
@@ -467,7 +469,8 @@ int main(int argc, char** argv) {
                     "  DQN extensions:      [--dueling] [--n-step N] [--per] [--quantiles N]\n"
                     "                       [--teacher-episodes K [--cql-alpha A]]\n"
                     "                       [--bursts PEAK_FACTOR BURST_FRACTION MEAN_BURST_S]\n"
-                    "  Physics sensitivity: [--wake-scale X] [--sleep-timeout S] [--batch-slowdown C]\n");
+                    "  Physics sensitivity: [--wake-scale X] [--sleep-timeout S] [--batch-slowdown C]\n"
+                    "  Reward credit:       [--decision-credit] [--request-energy]\n");
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -490,6 +493,8 @@ int main(int argc, char** argv) {
         else if (s == "--record-trace") record_trace = true;
         else if (s == "--mask-free-slot") mask_free_slot = true;
         else if (s == "--hybrid-actions") hybrid_actions = true;
+        else if (s == "--decision-credit") credit_options().decision_service = true;
+        else if (s == "--request-energy") credit_options().request_energy = true;
         else if (s == "--dueling") { dqn_ext.dueling = true; dqn_ext_set = true; }
         else if (s == "--per") { dqn_ext.prioritized = true; dqn_ext_set = true; }
         else if ((s == "--n-step" || s == "--quantiles" || s == "--teacher-episodes") && i + 1 < argc) {
@@ -579,6 +584,11 @@ int main(int argc, char** argv) {
     }
 
     if (list) { list_configs(configs); return 0; }
+    if (credit_options().deferred() && dqn_ext.n_step > 1) {
+        std::fprintf(stderr, "--decision-credit/--request-energy deliver transitions out of arrival order; "
+                             "they cannot be combined with --n-step\n");
+        return 1;
+    }
     if (!routing_variants.contains(routing_name)) {
         std::fprintf(stderr, "Unknown DQN routing variant '%s'\n", routing_name.c_str());
         return 1;

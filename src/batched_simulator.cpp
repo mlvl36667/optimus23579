@@ -7,6 +7,11 @@
 
 namespace llm_alloc {
 
+CreditOptions& credit_options() {
+    static CreditOptions options;
+    return options;
+}
+
 // ---------------------------------------------------------------------------
 // Throughput / energy physics
 // ---------------------------------------------------------------------------
@@ -42,6 +47,7 @@ struct Sequence {
     double admitted_time = 0.0;
     double overhead_energy = 0.0;
     double active_energy = 0.0;
+    size_t arrival_index = 0;  // position in the arrival order (credit assignment)
 
     bool done() const { return generated >= target_tokens; }
 };
@@ -136,8 +142,76 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
     size_t interval_quality_count = 0;
 
     auto fleet_energy = [&]() { return active_energy + idle_energy + sleep_energy + wake_energy; };
+
+    // Deferred credit assignment (cfg.credit): a decision's transition is
+    // delivered once it has been emitted (next arrival known) and its own
+    // request has finished (own cost known), in whichever order that happens.
+    struct PendingCredit {
+        std::shared_ptr<DecisionSnapshot> decision, successor;
+        bool terminal = false, emitted = false, finished = false;
+        double elapsed = 0.0;
+        double interval_energy = 0.0, interval_service = 0.0;
+        double interval_quality_sum = 0.0;
+        size_t interval_quality_count = 0;
+        double own_active = 0.0, own_service = 0.0, own_quality = 0.0;
+        size_t own_quality_count = 0;
+    };
+    const bool deferred = cfg.credit.deferred();
+    std::map<size_t, PendingCredit> pending_credit;
+    size_t previous_index = 0;
+    double previous_nonactive = 0.0;
+    auto nonactive_energy = [&]() { return idle_energy + sleep_energy + wake_energy; };
+    auto try_deliver = [&](size_t index) {
+        auto found = pending_credit.find(index);
+        if (found == pending_credit.end() || !found->second.emitted || !found->second.finished) return;
+        const PendingCredit& c = found->second;
+        const double energy = c.interval_energy + (cfg.credit.request_energy ? c.own_active : 0.0);
+        const double service = c.interval_service + (cfg.credit.decision_service ? c.own_service : 0.0);
+        const double reward = -(cfg.reward_weights.energy * energy + service);
+        arrival_transitions.push_back({energy, service, reward, c.elapsed, c.terminal});
+        if (online_update && allocator.is_learner()) {
+            allocator.observe_arrival_transition(c.decision, reward, c.successor, c.terminal, c.elapsed);
+            if (cfg.credit.decision_service)
+                allocator.observe_transition_components(c.decision, energy, c.own_quality, c.own_quality_count);
+            else
+                allocator.observe_transition_components(c.decision, energy, c.interval_quality_sum,
+                                                          c.interval_quality_count);
+        }
+        pending_credit.erase(found);
+    };
+    auto request_finished = [&](size_t index, double own_active, double own_service,
+                                double quality, size_t quality_count) {
+        PendingCredit& c = pending_credit[index];
+        c.finished = true;
+        c.own_active = own_active;
+        c.own_service = own_service;
+        c.own_quality = quality;
+        c.own_quality_count = quality_count;
+        try_deliver(index);
+    };
+
     auto emit_transition = [&](const std::shared_ptr<DecisionSnapshot>& successor, bool terminal) {
         if (!previous_arrival) return;
+        if (deferred) {
+            PendingCredit& c = pending_credit[previous_index];
+            c.decision = previous_decision;
+            c.successor = successor;
+            c.terminal = terminal;
+            c.emitted = true;
+            c.elapsed = t - previous_time;
+            c.interval_energy = cfg.credit.request_energy ? nonactive_energy() - previous_nonactive
+                                                          : fleet_energy() - previous_energy;
+            c.interval_service = interval_service_cost;
+            c.interval_quality_sum = interval_quality_sum;
+            c.interval_quality_count = interval_quality_count;
+            previous_energy = fleet_energy();
+            previous_nonactive = nonactive_energy();
+            interval_service_cost = 0.0;
+            interval_quality_sum = 0.0;
+            interval_quality_count = 0;
+            try_deliver(previous_index);
+            return;
+        }
         double energy = fleet_energy() - previous_energy;
         double reward = -(cfg.reward_weights.energy * energy + interval_service_cost);
         arrival_transitions.push_back({energy, interval_service_cost, reward, t - previous_time, terminal});
@@ -291,9 +365,15 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
                 gpu.jobs_completed += 1;
                 JobResult result = make_result(*it, gpu, end_time);
                 results.push_back(result);
-                interval_quality_sum += result.quality;
-                ++interval_quality_count;
-                interval_service_cost += service_cost(result.latency, result.quality);
+                const double own_service = service_cost(result.latency, result.quality);
+                if (deferred && cfg.credit.decision_service) {
+                    request_finished(it->arrival_index, it->active_energy, own_service, result.quality, 1);
+                } else {
+                    interval_quality_sum += result.quality;
+                    ++interval_quality_count;
+                    interval_service_cost += own_service;
+                    if (deferred) request_finished(it->arrival_index, it->active_energy, 0.0, 0.0, 0);
+                }
                 it = st.active.erase(it);
             } else {
                 ++it;
@@ -314,11 +394,18 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
             previous_decision = allocator.pop_last_decision();
             previous_arrival = true;
             previous_time = t;
+            previous_index = pending_idx - 1;
             if (!decision.has_value() || decision->gpu == nullptr ||
                 !decision->llm.fits_on(*decision->gpu)) {
                 dropped++;
-                if (cfg.reward_weights.deadline_s > 0.0)
-                    interval_service_cost += cfg.reward_weights.deadline_miss_penalty;
+                const double penalty = cfg.reward_weights.deadline_s > 0.0
+                    ? cfg.reward_weights.deadline_miss_penalty : 0.0;
+                if (deferred && cfg.credit.decision_service) {
+                    request_finished(previous_index, 0.0, penalty, 0.0, 0);
+                } else {
+                    interval_service_cost += penalty;
+                    if (deferred) request_finished(previous_index, 0.0, 0.0, 0.0, 0);
+                }
                 continue;
             }
             GPUState& st = states.at(decision->gpu->id);
@@ -327,6 +414,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
             seq.prompt = prompt;
             seq.llm = decision->llm;
             seq.target_tokens = target;
+            seq.arrival_index = previous_index;
             seq.admitted_time = t;
             st.waiting.push_back(std::move(seq));
             if (cfg.power_management && st.power_state == "sleep") {
@@ -381,6 +469,8 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
             throw std::runtime_error("Batched simulation time limit reached before fleet drain; no terminal transition emitted");
     }
     emit_transition(nullptr, true);
+    if (!pending_credit.empty())
+        throw std::logic_error("Deferred credit: a transition was never delivered");
 
     // Energy accounting
     double total_gpu_energy = 0.0;

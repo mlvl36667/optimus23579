@@ -328,6 +328,68 @@ TEST(batched_deadline_miss_penalty_is_charged_once_on_completion) {
     CHECK_CLOSE(sim.arrival_transitions.back().service_cost, 100.0, 1e-9);
 }
 
+TEST(decision_credit_charges_the_deadline_penalty_to_the_routing_decision) {
+    // Request 1 is late; request 2 arrives while it runs. With the interval
+    // reward the penalty lands on whichever decision precedes the completion;
+    // with decision credit it lands on request 1's own decision.
+    RewardWeights weights;
+    weights.energy = weights.latency = weights.quality_loss = 0.0;
+    weights.deadline_s = 0.12;
+    weights.deadline_miss_penalty = 100.0;
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const std::vector<Prompt> prompts{{0, 0.0, 0.5, 16}, {1, 0.2, 0.5, 1024}, {2, 0.3, 0.5, 16}};
+    AlwaysSmallAllocator allocator;
+    BatchedSimulator interval(create_gpu_pool(1, 0, 0), pool, BatchedConfig{weights});
+    interval.run(allocator, prompts);
+    CHECK(interval.arrival_transitions.size() == 3);
+    CHECK_CLOSE(interval.arrival_transitions[1].service_cost, 0.0, 1e-9);
+    CHECK_CLOSE(interval.arrival_transitions[2].service_cost, 100.0, 1e-9);
+
+    BatchedConfig cfg{weights};
+    cfg.credit.decision_service = true;
+    BatchedSimulator credited(create_gpu_pool(1, 0, 0), pool, cfg);
+    credited.run(allocator, prompts);
+    CHECK(credited.arrival_transitions.size() == 3);
+    double total = 0.0;
+    for (const auto& tr : credited.arrival_transitions) total += tr.service_cost;
+    CHECK_CLOSE(total, 100.0, 1e-9);
+    // Decision 1's transition is delivered when request 1 finishes, before the
+    // terminal transition of decision 2 (emitted only after the drain).
+    CHECK_CLOSE(credited.arrival_transitions[0].service_cost, 0.0, 1e-9);
+    CHECK_CLOSE(credited.arrival_transitions[1].service_cost, 100.0, 1e-9);
+    CHECK(!credited.arrival_transitions[1].terminal);
+    CHECK_CLOSE(credited.arrival_transitions[2].service_cost, 0.0, 1e-9);
+    CHECK(credited.arrival_transitions[2].terminal);
+}
+
+TEST(request_energy_credit_preserves_total_energy_and_trains_dqn) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(1, 1, 1);
+    PromptGenerator gen(0.5, 0.2, 0.05, 256, 7);
+    const auto requests = gen.generate(40);
+    AlwaysSmallAllocator allocator;
+    BatchedSimulator plain(gpus, pool);
+    plain.run(allocator, requests);
+    BatchedConfig cfg;
+    cfg.credit.request_energy = cfg.credit.decision_service = true;
+    BatchedSimulator credited(gpus, pool, cfg);
+    credited.run(allocator, requests);
+    double e_plain = 0.0, e_credited = 0.0, s_plain = 0.0, s_credited = 0.0;
+    for (const auto& tr : plain.arrival_transitions) { e_plain += tr.energy; s_plain += tr.service_cost; }
+    for (const auto& tr : credited.arrival_transitions) { e_credited += tr.energy; s_credited += tr.service_cost; }
+    CHECK(credited.arrival_transitions.size() == requests.size());
+    CHECK_CLOSE(e_credited, e_plain, 1e-6 * e_plain);
+    CHECK_CLOSE(s_credited, s_plain, 1e-6 * s_plain);
+
+    DQNAllocator dqn(0.3, 0.995, 0.01, 0.95, 1e-3, 2, 100, 5, 8, 0.0, 42,
+                     FixedModelDqnRouting{pool.front(), 3.0});
+    BatchedSimulator training(gpus, pool, cfg);
+    CHECK(training.run(dqn, requests, true).size() == requests.size());
+    CHECK(dqn.replay_size() == requests.size());
+    CHECK(std::count_if(training.arrival_transitions.begin(), training.arrival_transitions.end(),
+                        [](const ArrivalTransitionMetrics& tr) { return tr.terminal; }) == 1);
+}
+
 TEST(finite_horizon_distinguishes_identical_fleets_at_different_stages) {
     QLearningAllocator learner;
     learner.set_finite_horizon(3);

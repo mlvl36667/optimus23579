@@ -14,6 +14,24 @@ double decode_step_duration(const LLM& llm, const GPU& gpu, int batch_size);
 double batch_tokens_per_sec(const LLM& llm, const GPU& gpu, int batch_size);
 double step_power(const GPU& gpu, int batch_size, int max_batch);
 
+// Credit assignment of the per-arrival learning reward (both off = the
+// original fleet-interval reward: all energy and all service costs that
+// accrue between two arrivals are charged to the earlier decision).
+//  decision_service  a request's latency/quality/deadline cost is charged to
+//                    the decision that routed it, not to the decision that
+//                    happens to precede its completion
+//  request_energy    the energy term is the request's own active (decode)
+//                    energy plus the fleet's idle, sleep and wake energy in
+//                    the interval; other requests' decode energy is left out
+// Either option defers a transition until its own request has finished, so
+// learners see transitions out of arrival order (n-step returns need both off).
+struct CreditOptions {
+    bool decision_service = false;
+    bool request_energy = false;
+    bool deferred() const { return decision_service || request_energy; }
+};
+CreditOptions& credit_options();
+
 struct BatchedConfig {
     RewardWeights reward_weights;
     double dt = 0.05;              // simulation tick length (seconds)
@@ -22,6 +40,7 @@ struct BatchedConfig {
     bool power_management = true;
     double sleep_timeout = physics().sleep_timeout;
     bool record_wake_events = false;
+    CreditOptions credit = credit_options();
 };
 
 struct WakeEvent {
