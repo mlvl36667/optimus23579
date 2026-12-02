@@ -35,7 +35,11 @@ DIR="${OUT}/r${RATE}"
 mkdir -p "${DIR}"
 echo "rate=${RATE} seed=${SEED} interarrival=${IA} prompts=${N} episodes=${EP} config=${CONFIG} bin=${BIN} extra=${EXTRA_ARGS} task_args=${TASK_ARGS:-} host=$(hostname)"
 # shellcheck disable=SC2086  # EXTRA_ARGS is a list of flags
-/usr/bin/time -f "elapsed %e s, maxrss %M KB" "${BIN}" ${EXTRA_ARGS} ${TASK_ARGS:-} \
+# Defaults first: the benchmark keeps the last value of a repeated flag, so
+# EXTRA_ARGS and per-task flags (e.g. --beta-d 0.1, --episodes 150,
+# --dqn-routing penalized) override them.
+/usr/bin/time -f "elapsed %e s, maxrss %M KB" "${BIN}" \
   --config "${CONFIG}" --dqn-routing masked --mask-free-slot --beta-d 0.641 \
   --training-seed "${SEED}" --eval-streams 5 \
-  --mean-interarrival "${IA}" --n-prompts "${N}" --episodes "${EP}" --outdir "${DIR}"
+  --mean-interarrival "${IA}" --n-prompts "${N}" --episodes "${EP}" --outdir "${DIR}" \
+  ${EXTRA_ARGS} ${TASK_ARGS:-}
