@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
@@ -46,7 +47,10 @@ inline void do_assert_close(double a, double b, double tol, const char* file, in
 
 inline int run_all() {
     int passed = 0, failed = 0;
+    // TEST_FILTER=substring runs only the matching tests.
+    const char* filter = std::getenv("TEST_FILTER");
     for (const auto& tc : registry()) {
+        if (filter && tc.name.find(filter) == std::string::npos) continue;
         try {
             tc.fn();
             passed++;

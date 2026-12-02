@@ -8,6 +8,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -57,6 +59,15 @@ struct Config {
     std::optional<double> epsilon_min;  // DQN exploration floor (default 0.01)
     double miss_penalty_mwh = 30.0;     // slo objective: cost of one missed deadline
     double quality_penalty_mwh = 300.0; // slo objective: cost per unit of quality below the floor
+    // Meta-controller that learns which heuristic to run (fixed-model configs).
+    bool meta = false;
+    int meta_episodes = 200;
+    MetaSwitchOptions meta_options;
+    // Checkpoint selection: every select_every training episodes, the greedy
+    // policy is scored on validation_streams held-out streams and the best
+    // checkpoint is kept for the final evaluation (0 = keep the last).
+    int select_every = 0;
+    int validation_streams = 2;
 };
 
 std::map<std::string, Config> make_configs() {
@@ -154,7 +165,19 @@ struct Evaluation {
     std::map<std::string, double> model_share;
     json trace;
     json phases;  // per rate-schedule phase (non-stationary load only)
+    json extra;   // allocator-specific report fields
 };
+
+void append_curve(TrainingCurve& into, const TrainingCurve& part, int offset) {
+    for (size_t i = 0; i < part.episode.size(); ++i) {
+        into.episode.push_back(part.episode[i] + offset);
+        into.mean_reward.push_back(part.mean_reward[i]);
+        into.total_energy.push_back(part.total_energy[i]);
+        into.system_energy.push_back(part.system_energy[i]);
+        into.mean_quality.push_back(part.mean_quality[i]);
+        into.epsilon.push_back(part.epsilon[i]);
+    }
+}
 
 std::string run_benchmark(const std::string& name, Config cfg,
                           const std::string& outdir, const std::string& routing_name,
@@ -203,6 +226,80 @@ std::string run_benchmark(const std::string& name, Config cfg,
         training_weights.deadline_miss_penalty = 100.0;
     }
 
+    // The heuristics a meta-controller switches between (first = default arm).
+    const double target_s = cfg.fixed_small_latency_target;
+    const double floor_q = weights.min_quality;
+    const bool joint = cfg.joint;
+    auto meta_arms = [target_s, floor_q, joint]() {
+        std::vector<std::unique_ptr<Allocator>> arms;
+        if (joint) {
+            arms.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::earliest, target_s, floor_q));
+            arms.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::active_first, target_s, floor_q));
+            arms.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::middle, GpuRule::active_first, target_s, floor_q));
+            arms.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::middle, GpuRule::earliest, target_s, floor_q));
+        } else {
+            arms.push_back(std::make_unique<ActiveGpuFirstAllocator>(target_s));
+            arms.push_back(std::make_unique<EarliestCompletionAllocator>());
+            arms.push_back(std::make_unique<SpeedAwareLeastLoadedAllocator>());
+        }
+        return arms;
+    };
+
+    // Mean reward of the greedy policy on held-out validation streams.
+    auto validate = [&](Allocator& alloc) {
+        double total = 0.0;
+        for (int j = 0; j < cfg.validation_streams; ++j) {
+            PromptGenerator gen(0.5, 0.2, cfg.mean_interarrival, 256, cfg.seed + 300000 + j, cfg.bursts);
+            const auto prompts = gen.generate(cfg.n_prompts);
+            std::vector<GPU> gpus = create_gpu_pool(cfg.n_small, cfg.n_medium, cfg.n_large);
+            BatchedSimulator sim(gpus, llm_pool, BatchedConfig{weights});
+            alloc.evaluation_mode = true;
+            alloc.reset_for_episode();
+            const auto results = sim.run(alloc, prompts, false);
+            alloc.evaluation_mode = false;
+            double sum = 0.0;
+            for (const auto& job : results) sum += job.reward;
+            total += sum / std::max<size_t>(1, results.size());
+        }
+        return total / cfg.validation_streams;
+    };
+    json checkpoints;
+    // Trains `episodes` episodes in chunks of select_every, scoring each
+    // checkpoint and restoring the best one at the end.
+    auto train_selected = [&](Allocator& alloc, int episodes, int offset, int total, uint64_t seed,
+                              const std::function<std::function<void()>()>& snapshot, const std::string& label) {
+        TrainingCurve curve;
+        const int chunk = cfg.select_every > 0 ? cfg.select_every : episodes;
+        double best = -std::numeric_limits<double>::infinity();
+        int best_episode = -1;
+        std::function<void()> restore;
+        json scores = json::array();
+        for (int done = 0; done < episodes; done += chunk) {
+            const int n = std::min(chunk, episodes - done);
+            set_training_progress_window(offset + done, total);
+            TrainingCurve part = train_learner(
+                alloc, n, cfg.n_prompts, seed + done, cfg.n_small, cfg.n_medium, cfg.n_large,
+                cfg.objective, true, cfg.engine, cfg.mean_interarrival, llm_pool, training_weights, cfg.bursts);
+            append_curve(curve, part, done);
+            if (cfg.select_every <= 0) continue;
+            const double score = validate(alloc);
+            scores.push_back({{"episode", offset + done + n}, {"validation_mean_reward", score}});
+            std::printf("  %s checkpoint ep %d: validation reward %.3f%s\n", label.c_str(), offset + done + n,
+                        score, score > best ? " (best)" : "");
+            if (score > best) {
+                best = score;
+                best_episode = offset + done + n;
+                restore = snapshot();
+            }
+        }
+        set_training_progress_window(0, 0);
+        if (restore) restore();
+        if (cfg.select_every > 0)
+            checkpoints[label] = {{"best_episode", best_episode}, {"best_validation_mean_reward", best},
+                                  {"scores", scores}};
+        return curve;
+    };
+
     // --- Train learners ---
     std::vector<std::pair<std::string, std::unique_ptr<Allocator>>> learners;
     if (!fixed_routing) {
@@ -220,6 +317,15 @@ std::string run_benchmark(const std::string& name, Config cfg,
     if (cfg.epsilon_min) dqn->set_epsilon_min(*cfg.epsilon_min);
     DQNAllocator* const dqn_learner = dqn.get();
     learners.emplace_back("dqn", std::move(dqn));
+    MetaSwitchAllocator* meta_learner = nullptr;
+    if (cfg.meta) {
+        auto meta = std::make_unique<MetaSwitchAllocator>(meta_arms, cfg.meta_options, cfg.seed);
+        meta_learner = meta.get();
+        learners.emplace_back("meta", std::move(meta));
+    }
+    auto dqn_snapshot = [dqn_learner]() -> std::function<void()> {
+        return [weights = dqn_learner->weights(), dqn_learner] { dqn_learner->set_weights(weights); };
+    };
 
     json training_curves;
     for (auto& lr : learners) {
@@ -245,14 +351,27 @@ std::string run_benchmark(const std::string& name, Config cfg,
             dqn_learner->set_teacher(nullptr);
             dqn_learner->set_epsilon(0.05);
             std::printf("  Fine-tuning dqn online...\n");
-            set_training_progress_window(cfg.teacher_episodes, cfg.episodes);
-            TrainingCurve online = train_learner(
-                *dqn_learner, cfg.episodes - cfg.teacher_episodes, cfg.n_prompts, cfg.seed,
-                cfg.n_small, cfg.n_medium, cfg.n_large, cfg.objective, true, cfg.engine,
-                cfg.mean_interarrival, llm_pool, training_weights, cfg.bursts);
-            set_training_progress_window(0, 0);
+            TrainingCurve online = train_selected(*dqn_learner, cfg.episodes - cfg.teacher_episodes,
+                                                  cfg.teacher_episodes, cfg.episodes, cfg.seed, dqn_snapshot, "dqn");
             training_curves["dqn_teacher"] = curve_to_json(offline);
             training_curves["dqn"] = curve_to_json(online);
+            continue;
+        }
+        if (lr.first == "dqn" && fixed_routing) {
+            std::printf("  Training dqn...\n");
+            training_curves["dqn"] = curve_to_json(
+                train_selected(*dqn_learner, cfg.episodes, 0, cfg.episodes, cfg.seed, dqn_snapshot, "dqn"));
+            continue;
+        }
+        if (lr.first == "meta") {
+            std::printf("  Training meta-controller over");
+            for (const auto& arm : meta_learner->arm_names()) std::printf(" %s", arm.c_str());
+            std::printf(" for %d episodes...\n", cfg.meta_episodes);
+            auto meta_snapshot = [meta_learner]() -> std::function<void()> {
+                return [table = meta_learner->table(), meta_learner] { meta_learner->set_table(table); };
+            };
+            training_curves["meta"] = curve_to_json(train_selected(
+                *meta_learner, cfg.meta_episodes, 0, cfg.meta_episodes, cfg.seed + 200000, meta_snapshot, "meta"));
             continue;
         }
         std::printf("  Training %s...\n", lr.first.c_str());
@@ -306,6 +425,11 @@ std::string run_benchmark(const std::string& name, Config cfg,
                 evaluation.quality_violation_rate = static_cast<double>(below_floor) / results.size();
                 for (const auto& job : results) evaluation.model_share[job.llm.name] += 1.0 / results.size();
             }
+            if (auto* meta = dynamic_cast<MetaSwitchAllocator*>(&alloc)) {
+                const auto usage = meta->arm_usage();
+                for (size_t a = 0; a < usage.size(); ++a)
+                    evaluation.extra["arm_usage"][meta->arm_names()[a]] = usage[a];
+            }
             if (record_trace) {
                 auto& trace = evaluation.trace;
                 trace["energy_j"] = {{"active", sim.active_energy}, {"idle_and_waking", sim.idle_energy},
@@ -345,6 +469,9 @@ std::string run_benchmark(const std::string& name, Config cfg,
                                                                   target, weights.min_quality));
         heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::adaptive,
                                                                   target, weights.min_quality));
+        if (cfg.meta)  // the meta-controller's fourth arm, so the per-phase oracle covers it
+            heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::middle, GpuRule::earliest,
+                                                                      target, weights.min_quality));
     } else if (fixed_routing) {
         heuristics.push_back(std::make_unique<LeastLoadedAllocator>(true));
         heuristics.push_back(std::make_unique<SpeedAwareLeastLoadedAllocator>());
@@ -379,6 +506,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
             row["slo_cost_per_request_mwh"] = -m.mean_reward / 3.6;  // = energy only unless objective slo
         }
         if (!evaluation.phases.is_null()) row["phases"] = evaluation.phases;
+        if (evaluation.extra.is_object())
+            for (const auto& [key, value] : evaluation.extra.items()) row[key] = value;
         if (cfg.joint) {
             row["quality_violation_rate"] = evaluation.quality_violation_rate;
             row["model_share"] = evaluation.model_share;
@@ -429,6 +558,34 @@ std::string run_benchmark(const std::string& name, Config cfg,
         result["exploration"] = {{"explore_agf", cfg.explore_agf},
                                  {"epsilon_min", cfg.epsilon_min.value_or(0.01)}};
         result["evaluation_seed"] = first_evaluation_seed;
+        if (cfg.meta) {
+            const auto& o = cfg.meta_options;
+            result["meta"] = {{"arms", meta_learner->arm_names()}, {"episodes", cfg.meta_episodes},
+                              {"period_s", o.period_s}, {"beta_per_s", o.beta},
+                              {"epsilon", o.epsilon}, {"epsilon_decay", o.epsilon_decay},
+                              {"epsilon_min", o.epsilon_min}, {"min_alpha", o.min_alpha},
+                              {"state", "rate 2 s (6 bins) x rate 20 s (5 bins) x awake share (3 bins)"}};
+            json policy = json::array();
+            const auto table = meta_learner->table();
+            const int k = meta_learner->n_arms();
+            for (int state = 0; state < MetaSwitchAllocator::kStates; ++state) {
+                uint64_t visits = 0;
+                for (int a = 0; a < k; ++a) visits += table.visits[static_cast<size_t>(state) * k + a];
+                if (visits == 0) continue;
+                json q = json::object();
+                for (int a = 0; a < k; ++a)
+                    if (table.visits[static_cast<size_t>(state) * k + a])
+                        q[meta_learner->arm_names()[a]] = table.q[static_cast<size_t>(state) * k + a];
+                policy.push_back({{"state", state}, {"visits", visits},
+                                  {"greedy", meta_learner->arm_names()[meta_learner->greedy_arm(state)]},
+                                  {"q", q}});
+            }
+            result["meta"]["policy"] = policy;
+        }
+        if (cfg.select_every > 0)
+            result["checkpoint_selection"] = {{"every_episodes", cfg.select_every},
+                                              {"validation_streams", cfg.validation_streams},
+                                              {"learners", checkpoints}};
         const auto& ext = cfg.dqn_ext;
         result["dqn_extensions"] = {{"dueling", ext.dueling}, {"n_step", ext.n_step},
                                     {"prioritized", ext.prioritized}, {"quantiles", ext.quantiles},
@@ -518,6 +675,9 @@ int main(int argc, char** argv) {
     DqnExtensions dqn_ext;
     std::optional<int> teacher_episodes;
     bool dqn_ext_set = false;
+    bool meta = false;
+    std::optional<int> meta_episodes, select_every, validation_streams;
+    MetaSwitchOptions meta_options;
     const auto parse_positive = [](const std::string& value, double& out) {
         // std::from_chars for double is unavailable in Apple libc++.
         char* end = nullptr;
@@ -538,7 +698,9 @@ int main(int argc, char** argv) {
                     "  Reward credit:       [--decision-credit] [--request-energy]\n"
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
                     "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
-                    "                       [--rate-schedule RATE:SECONDS,...]\n");
+                    "                       [--rate-schedule RATE:SECONDS,...]\n"
+                    "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S]]\n"
+                    "  Checkpoints:         [--select-every K [--validation-streams N]]\n");
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -590,6 +752,24 @@ int main(int argc, char** argv) {
             (s == "--explore-agf" ? explore_agf : epsilon_min) = value;
         }
         else if (s == "--request-energy") credit_options().request_energy = true;
+        else if (s == "--meta") meta = true;
+        else if ((s == "--meta-period" || s == "--meta-beta") && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value)) {
+                std::fprintf(stderr, "%s requires a positive number\n", s.c_str());
+                return 1;
+            }
+            (s == "--meta-period" ? meta_options.period_s : meta_options.beta) = value;
+        } else if ((s == "--meta-episodes" || s == "--select-every" || s == "--validation-streams") && i + 1 < argc) {
+            const std::string value = argv[++i];
+            int count = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), count);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || count <= 0) {
+                std::fprintf(stderr, "%s requires a positive integer\n", s.c_str());
+                return 1;
+            }
+            (s == "--meta-episodes" ? meta_episodes : s == "--select-every" ? select_every : validation_streams) = count;
+        }
         else if (s == "--dueling") { dqn_ext.dueling = true; dqn_ext_set = true; }
         else if (s == "--per") { dqn_ext.prioritized = true; dqn_ext_set = true; }
         else if ((s == "--n-step" || s == "--quantiles" || s == "--teacher-episodes") && i + 1 < argc) {
@@ -692,7 +872,7 @@ int main(int argc, char** argv) {
                            prompts_override || episodes_override || beta_d_override || min_quality_override || dqn_ext_set ||
                            mask_free_slot ||
                            hybrid_actions || gpu_features || explore_agf || epsilon_min ||
-                           objective_override || workload().schedule.has_value();
+                           objective_override || workload().schedule.has_value() || meta || select_every;
     const bool routing_experiment = routing_name != "legacy" || evaluation_streams != 1 || training_seed ||
                                     record_trace || overrides;
     if (routing_experiment && (run_all || !configs.contains(config_name) ||
@@ -744,6 +924,22 @@ int main(int argc, char** argv) {
         }
         if (cfg.explore_agf > 0.0 && (routing_name == "legacy" || cfg.joint)) {
             std::fprintf(stderr, "--explore-agf needs fixed-model live DQN routing\n");
+            return 1;
+        }
+        cfg.meta = meta;
+        cfg.meta_options = meta_options;
+        if (meta_episodes) cfg.meta_episodes = *meta_episodes;
+        // Exploration reaches its floor after 70% of the meta episodes.
+        cfg.meta_options.epsilon_decay = std::pow(cfg.meta_options.epsilon_min / cfg.meta_options.epsilon,
+                                                  1.0 / (0.7 * cfg.meta_episodes));
+        if (select_every) cfg.select_every = *select_every;
+        if (validation_streams) cfg.validation_streams = *validation_streams;
+        if ((meta || select_every) && (routing_name == "legacy" || cfg.engine != "batched")) {
+            std::fprintf(stderr, "--meta/--select-every need live DQN routing on the batched engine\n");
+            return 1;
+        }
+        if (select_every && (dqn_ext.dueling || dqn_ext.quantiles > 0)) {
+            std::fprintf(stderr, "--select-every cannot checkpoint dueling/quantile networks\n");
             return 1;
         }
         std::filesystem::create_directories(outdir);

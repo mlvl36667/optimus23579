@@ -1304,3 +1304,94 @@ TEST(compat_heuristic_online_update_noop) {
     auto results = sim.run(a, prompts, true);
     CHECK(!results.empty());
 }
+
+TEST(meta_switch_state_bins_cover_rates_and_awake_share) {
+    CHECK(MetaSwitchAllocator::state_index(0.0, 0.0, 0.0) == 0);
+    CHECK(MetaSwitchAllocator::state_index(1000.0, 1000.0, 1.0) == MetaSwitchAllocator::kStates - 1);
+    CHECK(MetaSwitchAllocator::state_index(10.0, 10.0, 0.5) != MetaSwitchAllocator::state_index(100.0, 10.0, 0.5));
+    CHECK(MetaSwitchAllocator::state_index(10.0, 10.0, 0.2) != MetaSwitchAllocator::state_index(10.0, 10.0, 0.9));
+}
+
+TEST(meta_switch_with_one_arm_reproduces_that_heuristic) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(2, 2, 1);
+    PromptGenerator gen(0.5, 0.2, 0.05, 256, 7);
+    const auto prompts = gen.generate(400);
+    ActiveGpuFirstAllocator agf(3.0);
+    MetaSwitchAllocator meta([] {
+        std::vector<std::unique_ptr<Allocator>> arms;
+        arms.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        return arms;
+    }, MetaSwitchOptions{}, 1);
+    meta.reset_for_episode();
+    BatchedSimulator s1(gpus, pool), s2(gpus, pool);
+    const auto r1 = s1.run(agf, prompts), r2 = s2.run(meta, prompts, true);
+    CHECK(r1.size() == r2.size());
+    double e1 = 0.0, e2 = 0.0;
+    for (const auto& r : r1) e1 += r.energy;
+    for (const auto& r : r2) e2 += r.energy;
+    CHECK_CLOSE(e2, e1, 1e-9 * e1);
+    CHECK_CLOSE(meta.arm_usage().at(0), 1.0, 1e-12);
+}
+
+TEST(meta_switch_learns_from_deferred_credit_and_prefers_the_cheaper_arm) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    MetaSwitchOptions options;
+    options.epsilon_decay = 0.85;
+    MetaSwitchAllocator meta([] {
+        std::vector<std::unique_ptr<Allocator>> arms;
+        arms.push_back(std::make_unique<LeastLoadedAllocator>(true));  // keeps every GPU awake
+        arms.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        return arms;
+    }, options, 3);
+    BatchedConfig config{RewardWeights::profile("energy")};
+    config.credit.decision_service = config.credit.request_energy = true;
+    for (int episode = 0; episode < 25; ++episode) {
+        PromptGenerator gen(0.5, 0.2, 0.1, 256, 100 + episode);
+        BatchedSimulator sim(create_gpu_pool(2, 2, 1), pool, config);
+        meta.reset_for_episode();
+        sim.run(meta, gen.generate(600), true);
+        meta.end_episode();
+    }
+    const auto table = meta.table();
+    uint64_t learned = 0;
+    for (auto visits : table.visits) learned += visits;
+    CHECK(learned > 25 * 20);  // ~30 segments per 60 s episode, all learned
+    // With every GPU awake, keeping them busy (least loaded) is clearly worse.
+    const int all_awake = MetaSwitchAllocator::state_index(10.0, 10.0, 1.0);
+    CHECK(table.visits[2 * all_awake + 1] > 0);
+    CHECK(meta.arm_names()[meta.greedy_arm(all_awake)] == "active_gpu_first");
+    // Greedy evaluation costs at most what the better arm costs (+3%).
+    const auto cost = [&](Allocator& allocator) {
+        PromptGenerator gen(0.5, 0.2, 0.1, 256, 999);
+        BatchedSimulator sim(create_gpu_pool(2, 2, 1), pool, config);
+        double total = 0.0;
+        for (const auto& r : sim.run(allocator, gen.generate(600), false)) total -= r.reward;
+        return total;
+    };
+    meta.evaluation_mode = true;
+    meta.reset_for_episode();
+    LeastLoadedAllocator ll(true);
+    ActiveGpuFirstAllocator agf(3.0);
+    const double c_meta = cost(meta), c_ll = cost(ll), c_agf = cost(agf);
+    CHECK(c_agf < c_ll);
+    CHECK(c_meta <= 1.03 * std::min(c_agf, c_ll));
+}
+
+TEST(dqn_weights_round_trip_restores_the_policy) {
+    FixedModelDqnRouting routing{default_llm_pool().front(), 3.0};
+    DQNAllocator dqn(0.3, 0.995, 0.01, 0.95, 1e-3, 16, 500, 10, 16, 0.5, 5, routing);
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    PromptGenerator gen(0.5, 0.2, 0.1, 256, 11);
+    const auto prompts = gen.generate(150);
+    BatchedSimulator first(create_gpu_pool(2, 2, 1), pool);
+    dqn.reset_for_episode();
+    first.run(dqn, prompts, true);
+    const std::string saved = dqn.weights();
+    BatchedSimulator second(create_gpu_pool(2, 2, 1), pool);
+    dqn.reset_for_episode();
+    second.run(dqn, prompts, true);
+    CHECK(dqn.weights() != saved);
+    dqn.set_weights(saved);
+    CHECK(dqn.weights() == saved);
+}

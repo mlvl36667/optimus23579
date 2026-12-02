@@ -1111,6 +1111,170 @@ void DQNAllocator::save_model(const std::string& path, const std::string& engine
     if (!metadata) throw std::runtime_error("Failed to write DQN model metadata: " + path + ".meta");
 }
 
+std::string DQNAllocator::weights() const {
+    if (ext_net_) throw std::logic_error("Checkpointing dueling/quantile DQN weights is not supported");
+    if (!q_net_) throw std::logic_error("Cannot checkpoint DQN weights before network initialization");
+    std::ostringstream buffer;
+    torch::save(q_net_, buffer);
+    return buffer.str();
+}
+
+void DQNAllocator::set_weights(const std::string& weights) {
+    if (!q_net_) throw std::logic_error("Cannot restore DQN weights before network initialization");
+    std::istringstream buffer(weights);
+    torch::load(q_net_, buffer);
+    sync_target();
+}
+
+// ---------------------------------------------------------------------------
+// MetaSwitchAllocator
+// ---------------------------------------------------------------------------
+MetaSwitchAllocator::MetaSwitchAllocator(ArmFactory arms, MetaSwitchOptions options, uint64_t seed)
+    : make_arms_(std::move(arms)), opt_(options), epsilon_(options.epsilon), rng_(seed) {
+    arms_ = make_arms_();
+    if (arms_.empty()) throw std::invalid_argument("MetaSwitchAllocator needs at least one arm");
+    if (opt_.default_arm < 0 || opt_.default_arm >= static_cast<int>(arms_.size()))
+        throw std::invalid_argument("MetaSwitchAllocator: default arm out of range");
+    for (const auto& arm : arms_) arm_names_.push_back(arm->name());
+    q_.assign(static_cast<size_t>(kStates) * arms_.size(), 0.0);
+    visits_.assign(q_.size(), 0);
+    routed_per_arm_.assign(arms_.size(), 0);
+}
+
+int MetaSwitchAllocator::state_index(double rate_short, double rate_long, double awake_share) {
+    static const double short_edges[] = {8.0, 18.0, 35.0, 70.0, 140.0};
+    static const double long_edges[] = {18.0, 40.0, 80.0, 150.0};
+    const auto bin = [](double value, const double* begin, const double* end) {
+        return static_cast<int>(std::upper_bound(begin, end, value) - begin);
+    };
+    const int s = bin(rate_short, std::begin(short_edges), std::end(short_edges));
+    const int l = bin(rate_long, std::begin(long_edges), std::end(long_edges));
+    const int a = awake_share <= 1.0 / 3.0 + 1e-9 ? 0 : awake_share <= 2.0 / 3.0 + 1e-9 ? 1 : 2;
+    return (s * kRateLongBins + l) * kAwakeBins + a;
+}
+
+int MetaSwitchAllocator::greedy_arm(int state) const {
+    const size_t k = arms_.size();
+    int best = -1;
+    for (size_t a = 0; a < k; ++a) {
+        const size_t i = static_cast<size_t>(state) * k + a;
+        if (visits_[i] == 0) continue;
+        if (best < 0 || q_[i] > q_[static_cast<size_t>(state) * k + best]) best = static_cast<int>(a);
+    }
+    return best < 0 ? opt_.default_arm : best;
+}
+
+std::vector<double> MetaSwitchAllocator::arm_usage() const {
+    uint64_t total = 0;
+    for (auto n : routed_per_arm_) total += n;
+    std::vector<double> share(routed_per_arm_.size(), 0.0);
+    for (size_t a = 0; a < share.size(); ++a)
+        share[a] = total ? static_cast<double>(routed_per_arm_[a]) / total : 0.0;
+    return share;
+}
+
+void MetaSwitchAllocator::reset_for_episode() {
+    arms_ = make_arms_();  // heuristics with internal state start afresh
+    arrivals_.clear();
+    segments_.clear();
+    pending_.reset();
+    std::fill(routed_per_arm_.begin(), routed_per_arm_.end(), 0);
+}
+
+void MetaSwitchAllocator::close_segment(double time, int next_state, bool terminal) {
+    if (segments_.empty() || segments_.back().closed) return;
+    Segment& seg = segments_.back();
+    seg.closed = true;
+    seg.end = time;
+    seg.next_state = next_state;
+    seg.terminal = terminal;
+    try_learn(static_cast<int>(segments_.size()) - 1);
+}
+
+void MetaSwitchAllocator::try_learn(int index) {
+    if (evaluation_mode) return;
+    Segment& seg = segments_[index];
+    if (!seg.closed || seg.delivered < seg.routed) return;
+    const size_t k = arms_.size();
+    double bootstrap = 0.0;
+    if (!seg.terminal && seg.next_state >= 0) {
+        bool any = false;
+        for (size_t a = 0; a < k; ++a) {
+            const size_t i = static_cast<size_t>(seg.next_state) * k + a;
+            if (visits_[i] == 0) continue;
+            bootstrap = any ? std::max(bootstrap, q_[i]) : q_[i];
+            any = true;
+        }
+    }
+    const double discount = std::exp(-opt_.beta * std::max(0.0, seg.end - seg.start));
+    const double target = seg.reward + discount * bootstrap;
+    const size_t i = static_cast<size_t>(seg.state) * k + seg.arm;
+    ++visits_[i];
+    const double alpha = std::max(opt_.min_alpha, 1.0 / static_cast<double>(visits_[i]));
+    q_[i] += alpha * (target - q_[i]);
+    seg.routed = -1;  // learned; ignore any further deliveries
+}
+
+std::optional<AllocationDecision> MetaSwitchAllocator::allocate(
+    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& llm_pool,
+    double current_time, const EnvObservation* env_state) {
+    arrivals_.push_back(current_time);
+    while (!arrivals_.empty() && arrivals_.front() < current_time - 20.0) arrivals_.pop_front();
+    if (segments_.empty() || current_time >= segments_.back().start + opt_.period_s) {
+        const auto recent = std::count_if(arrivals_.begin(), arrivals_.end(),
+                                          [&](double t) { return t >= current_time - 2.0; });
+        const double rate_short = recent / 2.0;
+        const double rate_long = arrivals_.size() / std::clamp(current_time, 2.0, 20.0);
+        double awake = 0.0;
+        if (env_state && !env_state->gpus.empty()) {
+            for (const auto& kv : env_state->gpus) awake += kv.second.power_state != "sleep";
+            awake /= env_state->gpus.size();
+        }
+        const int state = state_index(rate_short, rate_long, awake);
+        close_segment(current_time, state, false);
+        std::uniform_real_distribution<double> uni(0.0, 1.0);
+        int arm;
+        if (!evaluation_mode && uni(rng_) < epsilon_)
+            arm = std::uniform_int_distribution<int>(0, static_cast<int>(arms_.size()) - 1)(rng_);
+        else
+            arm = greedy_arm(state);
+        Segment seg;
+        seg.state = state;
+        seg.arm = arm;
+        seg.start = current_time;
+        segments_.push_back(seg);
+    }
+    Segment& seg = segments_.back();
+    ++seg.routed;
+    ++routed_per_arm_[seg.arm];
+    pending_ = std::make_shared<DecisionSnapshot>();
+    pending_->meta_segment = static_cast<int>(segments_.size()) - 1;
+    return arms_[seg.arm]->allocate(prompt, gpus, llm_pool, current_time, env_state);
+}
+
+std::shared_ptr<DecisionSnapshot> MetaSwitchAllocator::pop_last_decision() {
+    auto decision = std::move(pending_);
+    pending_.reset();
+    return decision;
+}
+
+void MetaSwitchAllocator::observe_arrival_transition(const std::shared_ptr<DecisionSnapshot>& decision,
+                                                     double reward, const std::shared_ptr<DecisionSnapshot>&,
+                                                     bool, double) {
+    if (evaluation_mode || !decision || decision->meta_segment < 0) return;
+    Segment& seg = segments_.at(static_cast<size_t>(decision->meta_segment));
+    if (seg.routed < 0) return;
+    seg.reward += reward;
+    ++seg.delivered;
+    try_learn(decision->meta_segment);
+}
+
+void MetaSwitchAllocator::end_episode() {
+    if (!segments_.empty() && !segments_.back().closed)
+        close_segment(segments_.back().start + opt_.period_s, -1, true);
+    if (!evaluation_mode) epsilon_ = std::max(opt_.epsilon_min, epsilon_ * opt_.epsilon_decay);
+}
+
 void DQNAllocator::set_action_trace(std::ostream* output, const std::string& engine) {
     action_trace_ = output;
     model_engine_ = engine;

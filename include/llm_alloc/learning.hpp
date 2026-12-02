@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -60,6 +61,8 @@ struct DecisionSnapshot {
     torch::Tensor dqn_decision_mask;     // mask the decision was taken under
     int dqn_action_idx = 0;              // -1: teacher action not representable
     bool is_dqn = false;
+    // Meta-controller: the switching segment the request was routed in.
+    int meta_segment = -1;
 };
 
 // ---------------------------------------------------------------------------
@@ -306,6 +309,10 @@ public:
     // Per-GPU state features (occupancy, asleep, waking, time left until the
     // idle GPU falls asleep); configure before the first allocation.
     void set_gpu_features(bool on);
+    // In-memory copy of the online network's weights (checkpoint selection);
+    // the target network is synced on restore. Plain networks only.
+    std::string weights() const;
+    void set_weights(const std::string& weights);
     bool gpu_features() const { return gpu_features_; }
     // Exploration guided by Active-GPU-first: an exploratory step follows the
     // heuristic's placement with probability p (when an allowed action
@@ -405,6 +412,85 @@ private:
     std::optional<int> prev_action_idx_;
     std::optional<double> prev_reward_;
     std::shared_ptr<DecisionSnapshot> pending_decision_;
+};
+
+// ---------------------------------------------------------------------------
+// 3b. Meta-controller: learns which heuristic to run under the current load
+// ---------------------------------------------------------------------------
+// Every `period_s` seconds of simulated time (at the next arrival) the
+// controller observes a coarse load state and picks one of K heuristic arms,
+// which then routes every request until the next switch. The state is what an
+// operator can see online, never the schedule phase: the arrival rate of the
+// last 2 s and of the last 20 s, and the share of GPUs awake. A segment's
+// return is the sum of its requests' per-arrival rewards (decision credit:
+// energy and the SLO penalties of the requests it routed); tabular SMDP
+// Q-learning bootstraps across segments with e^{-beta * duration}, so the cost
+// of a GPU put to sleep now is charged to the switch that caused it.
+struct MetaSwitchOptions {
+    double period_s = 2.0;
+    double beta = 0.1;              // per-second discount
+    double epsilon = 1.0;           // initial, decays per episode
+    double epsilon_decay = 0.98;
+    double epsilon_min = 0.02;
+    double min_alpha = 0.05;        // step size max(min_alpha, 1 / visits)
+    int default_arm = 0;            // used in a state never seen in training
+};
+
+class MetaSwitchAllocator : public Allocator {
+public:
+    using ArmFactory = std::function<std::vector<std::unique_ptr<Allocator>>()>;
+    MetaSwitchAllocator(ArmFactory arms, MetaSwitchOptions options, uint64_t seed);
+
+    std::optional<AllocationDecision> allocate(
+        const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
+        const EnvObservation*) override;
+    std::string name() const override { return "meta"; }
+    bool needs_queue_details() const override { return true; }
+    bool is_learner() const override { return true; }
+    void reset_for_episode() override;
+    void end_episode() override;
+    double epsilon() const override { return epsilon_; }
+    std::shared_ptr<DecisionSnapshot> pop_last_decision() override;
+    void observe_arrival_transition(const std::shared_ptr<DecisionSnapshot>&, double reward,
+        const std::shared_ptr<DecisionSnapshot>&, bool, double) override;
+
+    static constexpr int kRateShortBins = 6, kRateLongBins = 5, kAwakeBins = 3;
+    static constexpr int kStates = kRateShortBins * kRateLongBins * kAwakeBins;
+    static int state_index(double rate_short, double rate_long, double awake_share);
+    int n_arms() const { return static_cast<int>(arm_names_.size()); }
+    const std::vector<std::string>& arm_names() const { return arm_names_; }
+    // Q table [state][arm] and visit counts, for checkpoints and reports.
+    struct Table { std::vector<double> q; std::vector<uint64_t> visits; };
+    Table table() const { return {q_, visits_}; }
+    void set_table(const Table& table) { q_ = table.q; visits_ = table.visits; }
+    int greedy_arm(int state) const;
+    // Share of the routed requests per arm in the last episode.
+    std::vector<double> arm_usage() const;
+
+private:
+    struct Segment {
+        int state = 0, arm = 0;
+        double start = 0.0, end = 0.0;
+        double reward = 0.0;
+        int routed = 0, delivered = 0;
+        bool closed = false, terminal = false;
+        int next_state = -1;
+    };
+    void close_segment(double time, int next_state, bool terminal);
+    void try_learn(int segment);
+
+    ArmFactory make_arms_;
+    std::vector<std::unique_ptr<Allocator>> arms_;
+    std::vector<std::string> arm_names_;
+    MetaSwitchOptions opt_;
+    double epsilon_;
+    std::mt19937_64 rng_;
+    std::vector<double> q_;
+    std::vector<uint64_t> visits_;
+    std::deque<double> arrivals_;
+    std::vector<Segment> segments_;
+    std::vector<uint64_t> routed_per_arm_;
+    std::shared_ptr<DecisionSnapshot> pending_;
 };
 
 inline bool torch_available() { return true; }
