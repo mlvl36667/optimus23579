@@ -21,6 +21,16 @@ enum class Size : int {
 };
 
 inline int size_value(Size s) { return static_cast<int>(s); }
+// Sensitivity knobs for the stylised (not measured) physics parameters.
+// Defaults reproduce the calibrated model exactly; benchmark_main sets them
+// from --wake-scale, --sleep-timeout and --batch-slowdown.
+struct PhysicsOverrides {
+    double wake_scale = 1.0;      // multiplies wake-up latency and wake-up energy
+    double sleep_timeout = 5.0;   // idle seconds before a GPU is put to sleep
+    double batch_slowdown = 0.12; // step time grows as 1 + c * sqrt(batch - 1)
+};
+PhysicsOverrides& physics();
+
 inline double decode_vram_factor(Size gpu_tier, Size model_size) {
     return 1.0 + 0.15 * (size_value(gpu_tier) - size_value(model_size));
 }

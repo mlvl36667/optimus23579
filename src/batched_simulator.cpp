@@ -13,7 +13,7 @@ namespace llm_alloc {
 double decode_step_duration(const LLM& llm, const GPU& gpu, int batch_size) {
     double base_step = 1.0 / llm.base_speed;
     double vram_bonus = decode_vram_factor(gpu.vram, llm.size);
-    double batch_penalty = 1.0 + 0.12 * std::sqrt(static_cast<double>(std::max(1, batch_size) - 1));
+    double batch_penalty = 1.0 + physics().batch_slowdown * std::sqrt(static_cast<double>(std::max(1, batch_size) - 1));
     return base_step * batch_penalty / vram_bonus;
 }
 

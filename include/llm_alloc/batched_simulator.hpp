@@ -20,7 +20,7 @@ struct BatchedConfig {
     double max_sim_time = 1e6;     // safety cap
     bool allow_model_switch = true;
     bool power_management = true;
-    double sleep_timeout = 5.0;
+    double sleep_timeout = physics().sleep_timeout;
     bool record_wake_events = false;
 };
 

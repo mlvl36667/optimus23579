@@ -6,6 +6,11 @@
 
 namespace llm_alloc {
 
+PhysicsOverrides& physics() {
+    static PhysicsOverrides overrides;
+    return overrides;
+}
+
 const char* size_name(Size s) {
     switch (s) {
         case Size::SMALL: return "SMALL";
@@ -59,23 +64,25 @@ double GPU::sleep_power() const {
 }
 
 double GPU::wake_up_latency() const {
+    const double scale = physics().wake_scale;
     // estimated (not measured): time to resume + reload weights into VRAM.
     switch (vram) {
-        case Size::SMALL: return 2.0;
-        case Size::MEDIUM: return 5.0;
-        case Size::LARGE: return 12.0;
+        case Size::SMALL: return scale * 2.0;
+        case Size::MEDIUM: return scale * 5.0;
+        case Size::LARGE: return scale * 12.0;
     }
-    return 2.0;
+    return scale * 2.0;
 }
 
 double GPU::wake_up_energy() const {
+    const double scale = physics().wake_scale;
     // estimated (not measured): one-off energy to wake + reload.
     switch (vram) {
-        case Size::SMALL: return 150.0;
-        case Size::MEDIUM: return 600.0;
-        case Size::LARGE: return 2000.0;
+        case Size::SMALL: return scale * 150.0;
+        case Size::MEDIUM: return scale * 600.0;
+        case Size::LARGE: return scale * 2000.0;
     }
-    return 150.0;
+    return scale * 150.0;
 }
 
 double GPU::active_power() const {

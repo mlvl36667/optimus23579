@@ -226,6 +226,31 @@ std::optional<AllocationDecision> DifficultyAllocator::allocate(
 }
 
 // --- LeastLoadedAllocator ---
+std::optional<AllocationDecision> SpeedAwareLeastLoadedAllocator::allocate(
+    const Prompt&, std::vector<GPU>& gpus, const std::vector<LLM>& llm_pool,
+    double, const EnvObservation* env) {
+    if (llm_pool.empty()) return std::nullopt;
+    const LLM& model = llm_pool.front();
+    GPU* best = nullptr;
+    double best_score = 0.0;
+    for (GPU& gpu : gpus) {
+        if (!model.fits_on(gpu)) continue;
+        int load = 0;
+        if (env) {
+            if (const GPUObservation* o = env->get(gpu.id)) load = o->active_count + o->waiting_count;
+        }
+        const int slots = gpu.kv_cache_slots(model);
+        const double throughput = slots / decode_step_duration(model, gpu, slots);  // tokens/s at full batch
+        const double score = (load + 1) / throughput;
+        if (!best || score < best_score - 1e-12) {
+            best = &gpu;
+            best_score = score;
+        }
+    }
+    if (!best) return std::nullopt;
+    return AllocationDecision(best, model);
+}
+
 std::optional<AllocationDecision> LeastLoadedAllocator::allocate(
     const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& llm_pool,
     double, const EnvObservation* env) {

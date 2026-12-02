@@ -267,6 +267,31 @@ TEST(quality_rule_picks_smallest_adequate_model) {
     CHECK(ModelRuleAllocator(ModelRule::middle, GpuRule::earliest, 3.0, 0.6).name() == "medium_earliest");
 }
 
+TEST(speed_aware_least_loaded_wakes_sleeping_gpu_when_it_is_least_loaded) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    auto gpus = create_gpu_pool(1, 0, 1);
+    EnvObservation env;
+    env.gpus[0].power_state = "active";
+    env.gpus[0].active_count = 4;
+    env.gpus[1].power_state = "sleep";
+    SpeedAwareLeastLoadedAllocator alloc;
+    CHECK(alloc.allocate(Prompt{0, 0.0, 0.3, 256}, gpus, pool, 0.0, &env)->gpu->id == 1);
+    env.gpus[0].active_count = 0;  // an empty small GPU vs an empty, much faster large one
+    CHECK(alloc.allocate(Prompt{1, 0.0, 0.3, 256}, gpus, pool, 0.0, &env)->gpu->id == 1);
+}
+
+TEST(physics_overrides_scale_wake_and_batch_slowdown) {
+    const GPU gpu(0, Size::MEDIUM);
+    const LLM model = default_llm_pool().front();
+    const double wake = gpu.wake_up_latency(), step = decode_step_duration(model, gpu, 5);
+    physics().wake_scale = 2.0;
+    physics().batch_slowdown = 0.24;
+    CHECK(std::abs(gpu.wake_up_latency() - 2.0 * wake) < 1e-12);
+    CHECK(decode_step_duration(model, gpu, 5) > step);
+    physics() = PhysicsOverrides{};
+    CHECK(gpu.wake_up_latency() == wake && decode_step_duration(model, gpu, 5) == step);
+}
+
 TEST(dqn_masked_training_handles_successors_and_terminal_drain) {
     const std::vector<LLM> pool{default_llm_pool().front()};
     const auto gpus = create_gpu_pool(1, 1, 1);

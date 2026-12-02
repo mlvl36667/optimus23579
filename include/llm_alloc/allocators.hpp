@@ -146,6 +146,18 @@ private:
     bool use_batch_fill_;
 };
 
+// --- SpeedAwareLeastLoadedAllocator ---
+// Weighted least-connections: sends the request to the GPU with the fewest
+// queued + running requests per unit of full-batch decode throughput. A
+// sleeping GPU counts as empty, so it is woken when it is the least loaded.
+class SpeedAwareLeastLoadedAllocator : public Allocator {
+public:
+    std::optional<AllocationDecision> allocate(
+        const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
+        const EnvObservation*) override;
+    std::string name() const override { return "least_loaded_speed"; }
+};
+
 // --- EnergyAwareAllocator ---
 class EnergyAwareAllocator : public Allocator {
 public:

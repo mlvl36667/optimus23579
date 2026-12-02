@@ -304,6 +304,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
                                                                   target, weights.min_quality));
     } else if (fixed_routing) {
         heuristics.push_back(std::make_unique<LeastLoadedAllocator>(true));
+        heuristics.push_back(std::make_unique<SpeedAwareLeastLoadedAllocator>());
         heuristics.push_back(std::make_unique<ActiveGpuFirstAllocator>(cfg.fixed_small_latency_target));
         heuristics.push_back(std::make_unique<EarliestCompletionAllocator>());
     } else {
@@ -360,6 +361,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
             result["bursts"] = {{"process", "MMPP-2"}, {"peak_factor", cfg.bursts->peak_factor},
                                 {"burst_fraction", cfg.bursts->burst_fraction},
                                 {"mean_burst_s", cfg.bursts->mean_burst_s}};
+        result["physics"] = {{"wake_scale", physics().wake_scale}, {"sleep_timeout_s", physics().sleep_timeout},
+                             {"batch_slowdown", physics().batch_slowdown}};
         result["evaluation_seed"] = first_evaluation_seed;
         const auto& ext = cfg.dqn_ext;
         result["dqn_extensions"] = {{"dueling", ext.dueling}, {"n_step", ext.n_step},
@@ -463,7 +466,8 @@ int main(int argc, char** argv) {
                     "                       [--mask-free-slot] [--hybrid-actions] [--min-quality Q]\n"
                     "  DQN extensions:      [--dueling] [--n-step N] [--per] [--quantiles N]\n"
                     "                       [--teacher-episodes K [--cql-alpha A]]\n"
-                    "                       [--bursts PEAK_FACTOR BURST_FRACTION MEAN_BURST_S]\n");
+                    "                       [--bursts PEAK_FACTOR BURST_FRACTION MEAN_BURST_S]\n"
+                    "  Physics sensitivity: [--wake-scale X] [--sleep-timeout S] [--batch-slowdown C]\n");
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -471,6 +475,16 @@ int main(int argc, char** argv) {
         if (s == "--list") list = true;
         else if (s == "--all") run_all = true;
         else if (s == "--config" && i + 1 < argc) config_name = argv[++i];
+        else if ((s == "--wake-scale" || s == "--sleep-timeout" || s == "--batch-slowdown") && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value)) {
+                std::fprintf(stderr, "%s requires a positive number\n", s.c_str());
+                return 1;
+            }
+            auto& phys = physics();
+            (s == "--wake-scale" ? phys.wake_scale : s == "--sleep-timeout" ? phys.sleep_timeout
+                                                                           : phys.batch_slowdown) = value;
+        }
         else if (s == "--outdir" && i + 1 < argc) outdir = argv[++i];
         else if (s == "--dqn-routing" && i + 1 < argc) routing_name = argv[++i];
         else if (s == "--record-trace") record_trace = true;
