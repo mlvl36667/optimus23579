@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <vector>
 
 #include "llm_alloc/allocators.hpp"
 #include "llm_alloc/domain.hpp"
@@ -49,6 +51,39 @@ TEST(domain_prompt_generator_deterministic) {
         CHECK_CLOSE(p1[i].difficulty, p2[i].difficulty, 1e-12);
         CHECK_CLOSE(p1[i].arrival_time, p2[i].arrival_time, 1e-12);
     }
+}
+
+TEST(domain_prompt_generator_bursts_keep_mean_rate) {
+    // MMPP-2 bursts must preserve the long-run mean rate and be reproducible.
+    const BurstProfile bursts{8.0, 0.1, 2.0};
+    PromptGenerator g1(0.5, 0.2, 0.08, 256, 3, bursts);
+    PromptGenerator g2(0.5, 0.2, 0.08, 256, 3, bursts);
+    const auto p1 = g1.generate(40000);
+    const auto p2 = g2.generate(40000);
+    CHECK_CLOSE(p1.back().arrival_time, p2.back().arrival_time, 1e-12);
+    const double rate = p1.size() / p1.back().arrival_time;
+    CHECK(std::abs(rate - 12.5) < 0.6);
+    // Bursty arrivals are overdispersed: counts in 1 s windows vary far more
+    // than the Poisson variance (= mean).
+    std::vector<int> counts(static_cast<size_t>(p1.back().arrival_time) + 1, 0);
+    for (const auto& p : p1) counts[static_cast<size_t>(p.arrival_time)]++;
+    counts.pop_back();
+    double mean = 0.0, var = 0.0;
+    for (int c : counts) mean += c;
+    mean /= counts.size();
+    for (int c : counts) var += (c - mean) * (c - mean);
+    var /= counts.size();
+    CHECK(var > 3.0 * mean);
+}
+
+TEST(domain_prompt_generator_rejects_invalid_bursts) {
+    bool threw = false;
+    try {
+        PromptGenerator gen(0.5, 0.2, 0.08, 256, 3, BurstProfile{8.0, 0.2, 2.0});
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
 }
 
 TEST(domain_prompt_difficulty_bounds) {

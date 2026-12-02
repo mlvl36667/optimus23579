@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -55,8 +56,9 @@ struct DecisionSnapshot {
     int q_transition_next_index = -2;
     // DQN: state vector + action index
     torch::Tensor dqn_state;
-    torch::Tensor dqn_action_mask;
-    int dqn_action_idx = 0;
+    torch::Tensor dqn_action_mask;       // mask of this state (as a successor)
+    torch::Tensor dqn_decision_mask;     // mask the decision was taken under
+    int dqn_action_idx = 0;              // -1: teacher action not representable
     bool is_dqn = false;
 };
 
@@ -211,9 +213,50 @@ struct QNetworkImpl : torch::nn::Module {
 };
 TORCH_MODULE(QNetwork);
 
+// Optional DQN extensions (all off = the plain masked Double DQN):
+//  dueling     V(s) + A(s,a) - mean_a A(s,a) heads (Wang et al. 2016)
+//  n_step      n-step SMDP returns: sum_j (prod_{i<j} gamma_i) r_j, bootstrap
+//              with prod gamma_i (Rainbow component)
+//  prioritized proportional prioritised replay with importance weights
+//  quantiles   QR-DQN: N return quantiles per action, quantile Huber loss
+//  cql_alpha   conservative Q-learning term on teacher (offline) data
+struct DqnExtensions {
+    bool dueling = false;
+    int n_step = 1;
+    bool prioritized = false;
+    double per_alpha = 0.6;
+    double per_beta0 = 0.4;
+    long per_beta_steps = 100000;
+    int quantiles = 0;
+    double cql_alpha = 0.0;
+    bool any() const { return dueling || n_step > 1 || prioritized || quantiles > 0 || cql_alpha > 0.0; }
+};
+
+// Q network with optional dueling heads and quantile outputs: [B, A, atoms].
+struct DistDuelingNetImpl : torch::nn::Module {
+    DistDuelingNetImpl(int state_dim, int n_actions, int hidden, bool dueling, int atoms);
+    torch::Tensor forward(torch::Tensor x);
+    torch::nn::Sequential trunk{nullptr};
+    torch::nn::Linear value{nullptr}, advantage{nullptr};
+    int n_actions, atoms;
+    bool dueling;
+};
+TORCH_MODULE(DistDuelingNet);
+
 struct FixedModelDqnRouting {
     LLM model;
     std::optional<double> deadline_s;
+    // With a deadline, also require an immediately free KV-cache slot (as the
+    // Active-GPU-first rule does); full GPUs remain only as the fallback.
+    bool require_free_slot = false;
+    // Adds the Active-GPU-first rule as a seventh action, so the learned
+    // policy can always fall back to the heuristic and learn when to deviate.
+    bool hybrid_active_first = false;
+    // Joint model + GPU routing: when non-empty (sorted by size, matching the
+    // engine's model pool), each action picks a model and a GPU group, and
+    // the hybrid adds one Active-GPU-first action per model. `model` is then
+    // unused.
+    std::vector<LLM> joint_models;
 };
 
 class DQNAllocator : public Allocator {
@@ -252,6 +295,15 @@ public:
     void load_model(const std::string& path, const std::string& engine);
     void save_model(const std::string& path, const std::string& engine) const;
     void set_action_trace(std::ostream* output, const std::string& engine);
+    // Configure before the first allocation.
+    void set_extensions(const DqnExtensions& extensions);
+    const DqnExtensions& extensions() const { return ext_; }
+    // While set, the teacher allocator acts and the DQN learns from its
+    // decisions (offline data; CQL applies). Requires live routing.
+    void set_teacher(Allocator* teacher) { teacher_ = teacher; }
+    void set_epsilon(double epsilon) { epsilon_ = epsilon; }
+    uint64_t teacher_matched() const { return teacher_matched_; }
+    uint64_t teacher_unmatched() const { return teacher_unmatched_; }
 
     torch::Tensor state_vector(const Prompt& prompt, const std::vector<GPU>& gpus,
                                double current_time, const EnvObservation* env_state) const;
@@ -265,6 +317,16 @@ private:
         bool done;
         double gamma;
         torch::Tensor next_action_mask;
+        torch::Tensor action_mask;  // mask of s (CQL); may be undefined
+    };
+    struct PendingStep {
+        torch::Tensor s;
+        int a;
+        double r;
+        torch::Tensor s_next;
+        bool done;
+        double gamma;
+        torch::Tensor next_action_mask, action_mask;
     };
 
     struct Route {
@@ -274,13 +336,22 @@ private:
 
     std::vector<std::optional<Route>> candidate_routes(const Prompt&, const std::vector<GPU>&,
                                                        double, const EnvObservation&) const;
+    std::vector<std::optional<Route>> joint_candidate_routes(const Prompt&, const std::vector<GPU>&,
+                                                             double, const EnvObservation&) const;
+    const LLM& action_model(int action_idx) const;
     static torch::Tensor action_mask(const std::vector<std::optional<Route>>& routes);
     void init_networks(int n_actions);
     torch::Tensor next_vec_from_obs(const torch::Tensor& prev_vec,
                                     const EnvObservation* next_state) const;
     void store_transition(torch::Tensor s, int a, double r, torch::Tensor s_next,
-                          bool done, double gamma, torch::Tensor next_action_mask = {});
+                          bool done, double gamma, torch::Tensor next_action_mask = {},
+                          torch::Tensor action_mask = {});
+    void emit_n_step();
     void train_step();
+    void train_step_extended();
+    torch::Tensor q_values_of(const torch::Tensor& states, bool target);
+    std::vector<torch::Tensor> trainable_parameters();
+    void sync_target();
     std::string model_manifest(const std::string& engine) const;
     void write_action_trace_header();
 
@@ -305,6 +376,14 @@ private:
 
     QNetwork q_net_{nullptr};
     QNetwork target_net_{nullptr};
+    DqnExtensions ext_;
+    DistDuelingNet ext_net_{nullptr};
+    DistDuelingNet ext_target_{nullptr};
+    std::vector<double> priorities_;
+    double max_priority_ = 1.0;
+    std::deque<PendingStep> n_step_queue_;
+    Allocator* teacher_ = nullptr;
+    uint64_t teacher_matched_ = 0, teacher_unmatched_ = 0;
     std::shared_ptr<torch::optim::Adam> optimizer_;
 
     std::optional<torch::Tensor> prev_state_vec_;
@@ -327,6 +406,10 @@ struct TrainingCurve {
     std::vector<double> epsilon;
 };
 
+// Report training progress as episodes [offset+1, offset+n] of `total`, so a
+// run split into several train_learner calls prints one consistent ETA.
+void set_training_progress_window(int offset, int total);
+
 TrainingCurve train_learner(Allocator& allocator, int n_episodes = 50,
                             int n_prompts = 200, uint64_t seed = 42,
                             int n_small_gpus = 2, int n_medium_gpus = 2,
@@ -336,6 +419,7 @@ TrainingCurve train_learner(Allocator& allocator, int n_episodes = 50,
                             const std::string& engine = "static",
                             double mean_interarrival = 1.0,
                             const std::vector<LLM>& llm_pool = default_llm_pool(),
-                            std::optional<RewardWeights> training_weights = std::nullopt);
+                            std::optional<RewardWeights> training_weights = std::nullopt,
+                            std::optional<BurstProfile> bursts = std::nullopt);
 
 }  // namespace llm_alloc

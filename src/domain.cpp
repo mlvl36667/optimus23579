@@ -156,16 +156,53 @@ std::vector<GPU> create_gpu_pool(int n_small, int n_medium, int n_large) {
 // ---------------------------------------------------------------------------
 PromptGenerator::PromptGenerator(double mean_difficulty, double std_difficulty,
                                  double mean_interarrival, int mean_input_tokens,
-                                 std::optional<uint64_t> rng_seed)
+                                 std::optional<uint64_t> rng_seed,
+                                 std::optional<BurstProfile> bursts)
     : mean_difficulty_(mean_difficulty),
       std_difficulty_(std_difficulty),
       mean_interarrival_(mean_interarrival),
-      mean_input_tokens_(mean_input_tokens) {
+      mean_input_tokens_(mean_input_tokens),
+      bursts_(bursts) {
     if (rng_seed.has_value()) {
         rng_.seed(*rng_seed);
     } else {
         std::random_device rd;
         rng_.seed((static_cast<uint64_t>(rd()) << 32) ^ rd());
+    }
+    if (bursts_) {
+        const auto& b = *bursts_;
+        if (!(b.peak_factor > 1.0) || !(b.burst_fraction > 0.0) || !(b.mean_burst_s > 0.0) ||
+            !(b.peak_factor * b.burst_fraction < 1.0))
+            throw std::invalid_argument("BurstProfile needs peak_factor > 1, burst_fraction > 0, "
+                                        "mean_burst_s > 0 and peak_factor * burst_fraction < 1");
+        // Start in the stationary distribution of the two-state chain.
+        in_burst_ = std::bernoulli_distribution(b.burst_fraction)(rng_);
+        const double mean_quiet_s = b.mean_burst_s * (1.0 - b.burst_fraction) / b.burst_fraction;
+        state_left_s_ = std::exponential_distribution<double>(
+            1.0 / (in_burst_ ? b.mean_burst_s : mean_quiet_s))(rng_);
+    }
+}
+
+double PromptGenerator::next_interarrival(std::exponential_distribution<double>& poisson) {
+    if (!bursts_) return poisson(rng_);
+    const auto& b = *bursts_;
+    const double mean_rate = 1.0 / mean_interarrival_;
+    const double burst_rate = b.peak_factor * mean_rate;
+    const double quiet_rate = mean_rate * (1.0 - b.peak_factor * b.burst_fraction) / (1.0 - b.burst_fraction);
+    const double mean_quiet_s = b.mean_burst_s * (1.0 - b.burst_fraction) / b.burst_fraction;
+    double elapsed = 0.0;
+    for (;;) {
+        const double rate = in_burst_ ? burst_rate : quiet_rate;
+        const double dt = std::exponential_distribution<double>(rate)(rng_);
+        if (dt < state_left_s_) {
+            state_left_s_ -= dt;
+            return elapsed + dt;
+        }
+        // No arrival before the state switches; exponential gaps are memoryless.
+        elapsed += state_left_s_;
+        in_burst_ = !in_burst_;
+        state_left_s_ = std::exponential_distribution<double>(
+            1.0 / (in_burst_ ? b.mean_burst_s : mean_quiet_s))(rng_);
     }
 }
 
@@ -183,8 +220,8 @@ std::vector<Prompt> PromptGenerator::generate(int n) {
         double diff = diff_dist(rng_);
         diff = std::max(0.1, std::min(1.0, diff));
 
-        // Inter-arrival: exponential (Poisson process)
-        double dt = interarrival_dist(rng_);
+        // Inter-arrival: exponential (Poisson process) or MMPP-2 bursts
+        double dt = next_interarrival(interarrival_dist);
         clock_ += dt;
 
         int tokens = std::max(16, static_cast<int>(token_dist(rng_)));

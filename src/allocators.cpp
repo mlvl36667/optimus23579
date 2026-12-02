@@ -107,8 +107,40 @@ double predict_fixed_model_latency(const Prompt& prompt, const GPU& gpu, const L
     if (state.power_state == "sleep") ready_delay = gpu.wake_up_latency();
     if (state.power_state == "waking")
         ready_delay = std::max(0.0, state.wake_ready_at - current_time);
+    const int tokens = compute_output_tokens(prompt, model);
+    if (state.loaded_llm_size && *state.loaded_llm_size != model.size && state.active_count > 0) {
+        // Another model is decoding here: the simulator switches models only
+        // once that batch has drained, so wait for its longest sequence first.
+        static const std::vector<LLM> catalogue = default_llm_pool();
+        const auto loaded = std::find_if(catalogue.begin(), catalogue.end(),
+            [&](const LLM& candidate) { return candidate.size == *state.loaded_llm_size; });
+        double longest = 0.0;
+        for (double remaining : state.active_remaining_tokens) longest = std::max(longest, remaining);
+        if (loaded != catalogue.end())
+            ready_delay += longest * decode_step_duration(*loaded, gpu, state.active_count);
+        GPUObservation drained = state;
+        drained.active_count = 0;
+        drained.active_remaining_tokens.clear();
+        return current_time - prompt.arrival_time + ready_delay +
+               predict_service_time(gpu, model, drained, tokens, gpu.kv_cache_slots(model));
+    }
     return current_time - prompt.arrival_time + ready_delay + predict_service_time(
-        gpu, model, state, compute_output_tokens(prompt, model), gpu.kv_cache_slots(model));
+        gpu, model, state, tokens, gpu.kv_cache_slots(model));
+}
+
+std::optional<ActiveGpuFirstChoice> earliest_completion_choice(
+    const Prompt& prompt, const std::vector<GPU>& gpus, const LLM& model,
+    double current_time, const EnvObservation& env) {
+    std::optional<ActiveGpuFirstChoice> best;
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        const GPU& gpu = gpus[i];
+        const GPUObservation* state = env.get(gpu.id);
+        if (!state || !model.fits_on(gpu)) continue;
+        const double latency = predict_fixed_model_latency(prompt, gpu, model, current_time, *state);
+        if (!best || std::tie(latency, gpu.id) < std::tie(best->latency, gpus[best->index].id))
+            best = ActiveGpuFirstChoice{i, latency};
+    }
+    return best;
 }
 
 std::vector<AllocationDecision> valid_pairs(std::vector<GPU>& gpus,
@@ -307,35 +339,20 @@ std::optional<AllocationDecision> EarliestCompletionAllocator::allocate(
     double current_time, const EnvObservation* env) {
     if (!env || pool.size() != 1)
         throw std::invalid_argument("earliest_completion requires the batched engine and one fixed model");
-
-    const LLM& model = pool.front();
-    GPU* best = nullptr;
-    double best_latency = std::numeric_limits<double>::infinity();
-    for (GPU& gpu : gpus) {
-        const GPUObservation* state = env->get(gpu.id);
-        if (!state || !model.fits_on(gpu)) continue;
-        const double latency = predict_fixed_model_latency(prompt, gpu, model, current_time, *state);
-        if (!best || std::tie(latency, gpu.id) < std::tie(best_latency, best->id)) {
-            best = &gpu;
-            best_latency = latency;
-        }
-    }
-    if (!best) return std::nullopt;
-    return AllocationDecision(best, model);
+    const auto choice = earliest_completion_choice(prompt, gpus, pool.front(), current_time, *env);
+    if (!choice) return std::nullopt;
+    return AllocationDecision(&gpus[choice->index], pool.front());
 }
 
-std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
-    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& pool,
-    double current_time, const EnvObservation* env) {
-    if (!env || pool.size() != 1)
-        throw std::invalid_argument("active_gpu_first requires the batched engine and one fixed model");
-
-    const LLM& model = pool.front();
-    GPU* best = nullptr;
+std::optional<ActiveGpuFirstChoice> active_gpu_first_choice(
+    const Prompt& prompt, const std::vector<GPU>& gpus, const LLM& model,
+    double current_time, const EnvObservation& env, double latency_target_s) {
+    std::optional<ActiveGpuFirstChoice> best;
     std::tuple<int, double, int> best_rank;
-    for (GPU& gpu : gpus) {
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        const GPU& gpu = gpus[i];
         if (!model.fits_on(gpu)) continue;
-        const GPUObservation* state = env->get(gpu.id);
+        const GPUObservation* state = env.get(gpu.id);
         if (!state) continue;
 
         const int capacity = gpu.kv_cache_slots(model);
@@ -345,7 +362,7 @@ std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
         // Free slots on busy GPUs first, then idle, already waking, and asleep.
         // If no immediate admission meets the target, prefer earlier completion.
         int priority = 4;
-        if (latency <= latency_target_s_ && state->active_count + state->waiting_count < capacity) {
+        if (latency <= latency_target_s && state->active_count + state->waiting_count < capacity) {
             if (state->power_state == "sleep") priority = 3;
             else if (state->power_state == "waking") priority = 2;
             else if (state->active_count + state->waiting_count == 0) priority = 1;
@@ -353,12 +370,73 @@ std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
         }
         const auto rank = std::make_tuple(priority, latency, gpu.id);
         if (!best || rank < best_rank) {
-            best = &gpu;
+            best = ActiveGpuFirstChoice{i, latency};
             best_rank = rank;
         }
     }
-    if (!best) return std::nullopt;
-    return AllocationDecision(best, model);
+    return best;
+}
+
+std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
+    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& pool,
+    double current_time, const EnvObservation* env) {
+    if (!env || pool.size() != 1)
+        throw std::invalid_argument("active_gpu_first requires the batched engine and one fixed model");
+    const auto choice = active_gpu_first_choice(prompt, gpus, pool.front(), current_time, *env,
+                                                latency_target_s_);
+    if (!choice) return std::nullopt;
+    return AllocationDecision(&gpus[choice->index], pool.front());
+}
+
+ModelRuleAllocator::ModelRuleAllocator(ModelRule model_rule, GpuRule gpu_rule,
+                                       double latency_target_s, double min_quality)
+    : model_rule_(model_rule), gpu_rule_(gpu_rule),
+      latency_target_s_(latency_target_s), min_quality_(min_quality) {
+    if (!std::isfinite(latency_target_s) || latency_target_s <= 0.0)
+        throw std::invalid_argument("model-rule allocators need a positive finite latency target");
+}
+
+std::string ModelRuleAllocator::name() const {
+    const char* model = model_rule_ == ModelRule::smallest ? "small"
+                      : model_rule_ == ModelRule::middle ? "medium"
+                      : model_rule_ == ModelRule::largest ? "large" : "quality";
+    return std::string(model) + (gpu_rule_ == GpuRule::active_first ? "_agf" : "_earliest");
+}
+
+std::optional<AllocationDecision> ModelRuleAllocator::allocate(
+    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& pool,
+    double current_time, const EnvObservation* env) {
+    if (!env || pool.empty())
+        throw std::invalid_argument(name() + " requires the batched engine and a model pool");
+    std::vector<const LLM*> models;
+    for (const LLM& model : pool) models.push_back(&model);
+    std::stable_sort(models.begin(), models.end(), [](const LLM* a, const LLM* b) {
+        return size_value(a->size) < size_value(b->size);
+    });
+    std::vector<const LLM*> candidates;
+    if (model_rule_ == ModelRule::smallest) candidates = {models.front()};
+    else if (model_rule_ == ModelRule::middle) candidates = {models[models.size() / 2]};
+    else if (model_rule_ == ModelRule::largest) candidates = {models.back()};
+    else {
+        // Smallest model whose answer meets the quality floor; if none does,
+        // the most capable one.
+        for (const LLM* model : models)
+            if (compute_quality(prompt, *model) >= min_quality_) candidates.push_back(model);
+        if (candidates.empty()) candidates = {models.back()};
+    }
+    // Take the first (smallest) candidate that meets the response target;
+    // when none does, the candidate predicted to finish first.
+    std::optional<std::pair<ActiveGpuFirstChoice, const LLM*>> fastest;
+    for (const LLM* model : candidates) {
+        const auto choice = gpu_rule_ == GpuRule::active_first
+            ? active_gpu_first_choice(prompt, gpus, *model, current_time, *env, latency_target_s_)
+            : earliest_completion_choice(prompt, gpus, *model, current_time, *env);
+        if (!choice) continue;
+        if (choice->latency <= latency_target_s_) return AllocationDecision(&gpus[choice->index], *model);
+        if (!fastest || choice->latency < fastest->first.latency) fastest = {{*choice, model}};
+    }
+    if (!fastest) return std::nullopt;
+    return AllocationDecision(&gpus[fastest->first.index], *fastest->second);
 }
 
 }  // namespace llm_alloc

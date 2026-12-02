@@ -16,6 +16,21 @@ std::vector<AllocationDecision> valid_pairs(std::vector<GPU>& gpus,
                                             const std::vector<LLM>& llm_pool);
 
 // End-to-end latency on a GPU serving a single fixed model, assuming no future arrivals.
+// Index of the GPU the Active-GPU-first rule picks for this prompt, and its
+// predicted latency: free KV slots on busy GPUs first, then idle, already
+// waking and asleep GPUs among those meeting the target; otherwise the
+// earliest predicted completion. std::nullopt if no GPU can serve the model.
+struct ActiveGpuFirstChoice { size_t index; double latency; };
+std::optional<ActiveGpuFirstChoice> active_gpu_first_choice(
+    const Prompt& prompt, const std::vector<GPU>& gpus, const LLM& model,
+    double current_time, const EnvObservation& env, double latency_target_s);
+
+// Earliest predicted completion for this model (same return convention).
+std::optional<ActiveGpuFirstChoice> earliest_completion_choice(
+    const Prompt& prompt, const std::vector<GPU>& gpus, const LLM& model,
+    double current_time, const EnvObservation& env);
+
+// Also accounts for draining a different model's batch before a switch.
 double predict_fixed_model_latency(const Prompt& prompt, const GPU& gpu, const LLM& model,
                                    double current_time, const GPUObservation& state);
 
@@ -83,6 +98,28 @@ public:
         const EnvObservation*) override;
     std::string name() const override { return "earliest_completion"; }
     bool needs_queue_details() const override { return true; }
+};
+
+// Joint model + GPU heuristic: a model rule (always the smallest, the middle
+// or the largest model, or the smallest model meeting the quality floor) with a
+// GPU rule (Active-GPU-first or earliest completion).
+enum class ModelRule { smallest, middle, largest, adequate };
+enum class GpuRule { active_first, earliest };
+
+class ModelRuleAllocator : public Allocator {
+public:
+    ModelRuleAllocator(ModelRule model_rule, GpuRule gpu_rule,
+                       double latency_target_s, double min_quality);
+    std::optional<AllocationDecision> allocate(
+        const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
+        const EnvObservation*) override;
+    std::string name() const override;
+    bool needs_queue_details() const override { return true; }
+private:
+    ModelRule model_rule_;
+    GpuRule gpu_rule_;
+    double latency_target_s_;
+    double min_quality_;
 };
 
 // --- DifficultyAllocator ---

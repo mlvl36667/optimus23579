@@ -1,12 +1,16 @@
 // Benchmark runner: runs a single configuration and exports results to JSON.
 #include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -39,6 +43,15 @@ struct Config {
     uint64_t seed = 42;
     double mean_interarrival = 1.0;
     double fixed_small_latency_target = 0.0;
+    std::optional<BurstProfile> bursts;
+    bool mask_free_slot = false;
+    bool hybrid_actions = false;
+    // Joint model + GPU routing over all three LLMs (quality now depends on
+    // the decision); otherwise the fixed-model configs keep only SmallLM.
+    bool joint = false;
+    std::optional<double> min_quality;  // overrides the objective's quality floor
+    DqnExtensions dqn_ext;              // dueling / n-step / PER / QR / CQL
+    int teacher_episodes = 0;           // leading episodes learned from the heuristic
 };
 
 std::map<std::string, Config> make_configs() {
@@ -69,6 +82,37 @@ std::map<std::string, Config> make_configs() {
     c["fixed_small_routing_moderate"] = routing;
     routing.mean_interarrival = 0.08;
     c["fixed_small_routing_heavy"] = routing;
+
+    // Stress tests in which the response target binds. The fleet saturates
+    // near 500 requests/s, so the high-load configs use 10 s streams and
+    // fewer (but longer) training episodes.
+    Config stress = routing;
+    stress.description = "[batched] fixed small LLM, 12.5 requests/s, tight 1 s response target";
+    stress.fixed_small_latency_target = 1.0;
+    c["fixed_small_routing_tight"] = stress;
+    stress = routing;
+    stress.description = "[batched] fixed small LLM, 12.5 requests/s mean in 8x MMPP bursts, 3 s target";
+    stress.n_prompts = 600;
+    stress.bursts = BurstProfile{8.0, 0.1, 2.0};
+    c["fixed_small_routing_bursty"] = stress;
+    stress.description = "[batched] fixed small LLM, 12.5 requests/s mean in 8x MMPP bursts, 1 s target";
+    stress.fixed_small_latency_target = 1.0;
+    c["fixed_small_routing_bursty_tight"] = stress;
+    stress = routing;
+    stress.description = "[batched] fixed small LLM, 400 requests/s (80% of fleet capacity), 3 s target";
+    stress.mean_interarrival = 1.0 / 400.0;
+    stress.n_prompts = 4000;
+    stress.episodes = 50;
+    c["fixed_small_routing_high"] = stress;
+    stress.description = "[batched] fixed small LLM, 500 requests/s (fleet capacity), 3 s target";
+    stress.mean_interarrival = 1.0 / 500.0;
+    stress.n_prompts = 5000;
+    c["fixed_small_routing_saturation"] = stress;
+
+    Config joint = routing;
+    joint.description = "[batched] joint model + GPU routing (3 LLMs), 3 s target, quality floor 0.6";
+    joint.joint = true;
+    c["joint_routing"] = joint;
     return c;
 }
 
@@ -101,6 +145,8 @@ struct Evaluation {
     AggregatedMetrics metrics;
     double deadline_miss_rate = 0.0;
     double wake_energy = 0.0;
+    double quality_violation_rate = 0.0;
+    std::map<std::string, double> model_share;
     json trace;
 };
 
@@ -118,15 +164,22 @@ std::string run_benchmark(const std::string& name, Config cfg,
     std::printf("============================================================\n\n");
 
     RewardWeights weights = RewardWeights::profile(cfg.objective);
+    if (cfg.min_quality) weights.min_quality = *cfg.min_quality;
     std::vector<LLM> llm_pool = default_llm_pool();
     const bool fixed_routing = cfg.fixed_small_latency_target > 0.0;
     const auto variant = routing_variants.at(routing_name);
-    if (fixed_routing)
+    if (fixed_routing && !cfg.joint)
         std::erase_if(llm_pool, [](const LLM& model) { return model.size != Size::SMALL; });
+    std::stable_sort(llm_pool.begin(), llm_pool.end(), [](const LLM& a, const LLM& b) {
+        return size_value(a.size) < size_value(b.size);
+    });
     std::optional<FixedModelDqnRouting> routing;
     if (variant != RoutingVariant::legacy) {
         routing = FixedModelDqnRouting{llm_pool.front(), std::nullopt};
         if (variant != RoutingVariant::live) routing->deadline_s = cfg.fixed_small_latency_target;
+        routing->require_free_slot = cfg.mask_free_slot;
+        routing->hybrid_active_first = cfg.hybrid_actions;
+        if (cfg.joint) routing->joint_models = llm_pool;
     }
     RewardWeights training_weights = weights;
     if (variant == RoutingVariant::penalized) {
@@ -142,17 +195,52 @@ std::string run_benchmark(const std::string& name, Config cfg,
         learners.emplace_back("q_learning",
             std::make_unique<QLearningAllocator>(0.1, 0.95, 0.2, 0.998, 0.01, 5, 4, 3, cfg.beta_d, cfg.seed));
     }
-    learners.emplace_back("dqn",
-        std::make_unique<DQNAllocator>(0.3, 0.995, 0.01, 0.95, 1e-3, cfg.dqn_batch_size,
-                                       cfg.dqn_replay_size, 50, cfg.dqn_hidden, cfg.beta_d, cfg.seed, routing));
+    auto dqn = std::make_unique<DQNAllocator>(0.3, 0.995, 0.01, 0.95, 1e-3, cfg.dqn_batch_size,
+                                              cfg.dqn_replay_size, 50, cfg.dqn_hidden, cfg.beta_d,
+                                              cfg.seed, routing);
+    dqn->set_extensions(cfg.dqn_ext);
+    DQNAllocator* const dqn_learner = dqn.get();
+    learners.emplace_back("dqn", std::move(dqn));
 
     json training_curves;
     for (auto& lr : learners) {
+        if (lr.first == "dqn" && cfg.teacher_episodes > 0) {
+            // Offline phase: the heuristic acts and the DQN learns from its
+            // decisions with the CQL term; then online fine-tuning from a
+            // small exploration rate. The episode budget stays cfg.episodes.
+            const double target = cfg.fixed_small_latency_target;
+            std::unique_ptr<Allocator> teacher;
+            if (cfg.joint)
+                teacher = std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::active_first,
+                                                               target, weights.min_quality);
+            else
+                teacher = std::make_unique<ActiveGpuFirstAllocator>(target);
+            std::printf("  Training dqn from %s for %d episodes...\n", teacher->name().c_str(),
+                        cfg.teacher_episodes);
+            set_training_progress_window(0, cfg.episodes);
+            dqn_learner->set_teacher(teacher.get());
+            TrainingCurve offline = train_learner(
+                *dqn_learner, cfg.teacher_episodes, cfg.n_prompts, cfg.seed + 100000,
+                cfg.n_small, cfg.n_medium, cfg.n_large, cfg.objective, true, cfg.engine,
+                cfg.mean_interarrival, llm_pool, training_weights, cfg.bursts);
+            dqn_learner->set_teacher(nullptr);
+            dqn_learner->set_epsilon(0.05);
+            std::printf("  Fine-tuning dqn online...\n");
+            set_training_progress_window(cfg.teacher_episodes, cfg.episodes);
+            TrainingCurve online = train_learner(
+                *dqn_learner, cfg.episodes - cfg.teacher_episodes, cfg.n_prompts, cfg.seed,
+                cfg.n_small, cfg.n_medium, cfg.n_large, cfg.objective, true, cfg.engine,
+                cfg.mean_interarrival, llm_pool, training_weights, cfg.bursts);
+            set_training_progress_window(0, 0);
+            training_curves["dqn_teacher"] = curve_to_json(offline);
+            training_curves["dqn"] = curve_to_json(online);
+            continue;
+        }
         std::printf("  Training %s...\n", lr.first.c_str());
         TrainingCurve curve = train_learner(
             *lr.second, cfg.episodes, cfg.n_prompts, cfg.seed,
             cfg.n_small, cfg.n_medium, cfg.n_large, cfg.objective, true, cfg.engine,
-            cfg.mean_interarrival, llm_pool, training_weights);
+            cfg.mean_interarrival, llm_pool, training_weights, cfg.bursts);
         training_curves[lr.first] = curve_to_json(curve);
     }
 
@@ -169,7 +257,14 @@ std::string run_benchmark(const std::string& name, Config cfg,
                 return job.latency <= cfg.fixed_small_latency_target;
             });
             Evaluation evaluation{aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus),
-                                  1.0 - static_cast<double>(on_time) / eval_prompts.size(), sim.wake_energy, {}};
+                                  1.0 - static_cast<double>(on_time) / eval_prompts.size(), sim.wake_energy};
+            if (cfg.joint && !results.empty()) {
+                const auto below_floor = std::count_if(results.begin(), results.end(), [&](const JobResult& job) {
+                    return job.quality < weights.min_quality;
+                });
+                evaluation.quality_violation_rate = static_cast<double>(below_floor) / results.size();
+                for (const auto& job : results) evaluation.model_share[job.llm.name] += 1.0 / results.size();
+            }
             if (record_trace) {
                 auto& trace = evaluation.trace;
                 trace["energy_j"] = {{"active", sim.active_energy}, {"idle_and_waking", sim.idle_energy},
@@ -191,11 +286,23 @@ std::string run_benchmark(const std::string& name, Config cfg,
         scfg.reward_weights = weights;
         Simulator sim(gpus, llm_pool, scfg);
         auto results = sim.run(alloc, eval_prompts, false);
-        return {aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus), 0.0, 0.0, {}};
+        return {aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus), 0.0, 0.0};
     };
 
     std::vector<std::unique_ptr<Allocator>> heuristics;
-    if (fixed_routing) {
+    if (cfg.joint) {
+        const double target = cfg.fixed_small_latency_target;
+        heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::smallest, GpuRule::active_first,
+                                                                  target, weights.min_quality));
+        heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::middle, GpuRule::active_first,
+                                                                  target, weights.min_quality));
+        heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::largest, GpuRule::active_first,
+                                                                  target, weights.min_quality));
+        heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::active_first,
+                                                                  target, weights.min_quality));
+        heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::earliest,
+                                                                  target, weights.min_quality));
+    } else if (fixed_routing) {
         heuristics.push_back(std::make_unique<LeastLoadedAllocator>(true));
         heuristics.push_back(std::make_unique<ActiveGpuFirstAllocator>(cfg.fixed_small_latency_target));
         heuristics.push_back(std::make_unique<EarliestCompletionAllocator>());
@@ -222,6 +329,10 @@ std::string run_benchmark(const std::string& name, Config cfg,
             row["deadline_miss_rate"] = evaluation.deadline_miss_rate;
             row["wake_energy_j"] = evaluation.wake_energy;
         }
+        if (cfg.joint) {
+            row["quality_violation_rate"] = evaluation.quality_violation_rate;
+            row["model_share"] = evaluation.model_share;
+        }
         return row;
     };
 
@@ -230,10 +341,32 @@ std::string run_benchmark(const std::string& name, Config cfg,
     result["seed"] = cfg.seed;
     result["training_curves"] = training_curves;
     if (fixed_routing) {
-        result["fixed_model"] = llm_pool.front().name;
+        result["fixed_model"] = cfg.joint ? "joint" : llm_pool.front().name;
+        if (cfg.joint) {
+            result["joint_models"] = json::array();
+            for (const auto& model : llm_pool) result["joint_models"].push_back(model.name);
+            result["min_quality"] = weights.min_quality;
+            result["reward_weights"] = {{"energy_per_j", weights.energy}, {"latency_per_s", weights.latency},
+                                        {"quality_loss", weights.quality_loss},
+                                        {"min_quality_penalty", weights.min_quality_penalty}};
+        }
         result["latency_target_s"] = cfg.fixed_small_latency_target;
         result["mean_interarrival_s"] = cfg.mean_interarrival;
+        result["requests_per_stream"] = cfg.n_prompts;
+        result["beta_d"] = cfg.beta_d;
+        result["mask_free_slot"] = cfg.mask_free_slot;
+        result["hybrid_actions"] = cfg.hybrid_actions;
+        if (cfg.bursts)
+            result["bursts"] = {{"process", "MMPP-2"}, {"peak_factor", cfg.bursts->peak_factor},
+                                {"burst_fraction", cfg.bursts->burst_fraction},
+                                {"mean_burst_s", cfg.bursts->mean_burst_s}};
         result["evaluation_seed"] = first_evaluation_seed;
+        const auto& ext = cfg.dqn_ext;
+        result["dqn_extensions"] = {{"dueling", ext.dueling}, {"n_step", ext.n_step},
+                                    {"prioritized", ext.prioritized}, {"quantiles", ext.quantiles},
+                                    {"cql_alpha", ext.cql_alpha}, {"teacher_episodes", cfg.teacher_episodes},
+                                    {"teacher_matched", dqn_learner->teacher_matched()},
+                                    {"teacher_unmatched", dqn_learner->teacher_unmatched()}};
         result["base_decode_tokens_per_s"] = llm_pool.front().base_speed;
         result["large_gpu_single_stream_tokens_per_s"] = batch_tokens_per_sec(
             llm_pool.front(), GPU(0, Size::LARGE), 1);
@@ -242,9 +375,10 @@ std::string run_benchmark(const std::string& name, Config cfg,
         result["evaluation_streams"] = json::array();
     }
 
+    const auto evaluation_start = std::chrono::steady_clock::now();
     for (int stream = 0; stream < evaluation_streams; ++stream) {
         const auto seed = first_evaluation_seed + stream;
-        PromptGenerator gen(0.5, 0.2, cfg.mean_interarrival, 256, seed);
+        PromptGenerator gen(0.5, 0.2, cfg.mean_interarrival, 256, seed, cfg.bursts);
         const auto prompts = gen.generate(cfg.n_prompts);
         std::vector<Evaluation> evaluations;
         for (auto& allocator : heuristics) evaluations.push_back(make_sim_eval(*allocator, prompts));
@@ -268,6 +402,12 @@ std::string run_benchmark(const std::string& name, Config cfg,
                     report["traces"][evaluation.metrics.allocator_name] = evaluation.trace;
             result["evaluation_streams"].push_back(std::move(report));
         }
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                             evaluation_start).count();
+        const double remaining = elapsed / (stream + 1) * (evaluation_streams - stream - 1);
+        std::printf("PROGRESS phase=eval stream=%d/%d elapsed_s=%.1f eta_s=%.1f\n",
+                    stream + 1, evaluation_streams, elapsed, remaining);
+        std::fflush(stdout);
     }
 
     const std::string suffix = variant == RoutingVariant::legacy ? "" : "_" + routing_name;
@@ -300,10 +440,30 @@ int main(int argc, char** argv) {
     std::optional<uint64_t> training_seed;
     bool record_trace = false;
     bool run_all = false, list = false;
+    std::optional<double> interarrival_override, target_override;
+    std::optional<BurstProfile> burst_override;
+    std::optional<int> prompts_override, episodes_override;
+    std::optional<double> beta_d_override, min_quality_override;
+    bool mask_free_slot = false, hybrid_actions = false;
+    DqnExtensions dqn_ext;
+    std::optional<int> teacher_episodes;
+    bool dqn_ext_set = false;
+    const auto parse_positive = [](const std::string& value, double& out) {
+        // std::from_chars for double is unavailable in Apple libc++.
+        char* end = nullptr;
+        out = std::strtod(value.c_str(), &end);
+        return !value.empty() && end == value.c_str() + value.size() && std::isfinite(out) && out > 0.0;
+    };
     const auto usage = [] {
         std::printf("Usage: llm_benchmark [--config NAME | --all | --list] [--outdir DIR]\n"
                     "  Fixed-model configs: [--dqn-routing legacy|live|masked|penalized] [--eval-streams N]\n"
-                    "                       [--training-seed N] [--record-trace]\n");
+                    "                       [--training-seed N] [--record-trace]\n"
+                    "                       [--mean-interarrival S] [--latency-target S]\n"
+                    "                       [--n-prompts N] [--episodes N] [--beta-d PER_S]\n"
+                    "                       [--mask-free-slot] [--hybrid-actions] [--min-quality Q]\n"
+                    "  DQN extensions:      [--dueling] [--n-step N] [--per] [--quantiles N]\n"
+                    "                       [--teacher-episodes K [--cql-alpha A]]\n"
+                    "                       [--bursts PEAK_FACTOR BURST_FRACTION MEAN_BURST_S]\n");
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -314,6 +474,70 @@ int main(int argc, char** argv) {
         else if (s == "--outdir" && i + 1 < argc) outdir = argv[++i];
         else if (s == "--dqn-routing" && i + 1 < argc) routing_name = argv[++i];
         else if (s == "--record-trace") record_trace = true;
+        else if (s == "--mask-free-slot") mask_free_slot = true;
+        else if (s == "--hybrid-actions") hybrid_actions = true;
+        else if (s == "--dueling") { dqn_ext.dueling = true; dqn_ext_set = true; }
+        else if (s == "--per") { dqn_ext.prioritized = true; dqn_ext_set = true; }
+        else if ((s == "--n-step" || s == "--quantiles" || s == "--teacher-episodes") && i + 1 < argc) {
+            const std::string value = argv[++i];
+            int count = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), count);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || count < 1 ||
+                (s == "--quantiles" && count < 2)) {
+                std::fprintf(stderr, "%s requires a positive integer (quantiles >= 2)\n", s.c_str());
+                return 1;
+            }
+            if (s == "--n-step") dqn_ext.n_step = count;
+            else if (s == "--quantiles") dqn_ext.quantiles = count;
+            else teacher_episodes = count;
+            dqn_ext_set = true;
+        } else if (s == "--cql-alpha" && i + 1 < argc) {
+            if (!parse_positive(argv[++i], dqn_ext.cql_alpha)) {
+                std::fprintf(stderr, "--cql-alpha requires a positive number\n");
+                return 1;
+            }
+            dqn_ext_set = true;
+        }
+        else if (s == "--min-quality" && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value) || value > 1.0) {
+                std::fprintf(stderr, "--min-quality requires a number in (0, 1]\n");
+                return 1;
+            }
+            min_quality_override = value;
+        } else if (s == "--beta-d" && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value)) {
+                std::fprintf(stderr, "--beta-d requires a positive number\n");
+                return 1;
+            }
+            beta_d_override = value;
+        } else if ((s == "--mean-interarrival" || s == "--latency-target") && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value)) {
+                std::fprintf(stderr, "%s requires a positive number\n", s.c_str());
+                return 1;
+            }
+            (s == "--mean-interarrival" ? interarrival_override : target_override) = value;
+        } else if ((s == "--n-prompts" || s == "--episodes") && i + 1 < argc) {
+            const std::string value = argv[++i];
+            int count = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), count);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || count <= 0) {
+                std::fprintf(stderr, "%s requires a positive integer\n", s.c_str());
+                return 1;
+            }
+            (s == "--n-prompts" ? prompts_override : episodes_override) = count;
+        } else if (s == "--bursts" && i + 3 < argc) {
+            BurstProfile b;
+            if (!parse_positive(argv[i + 1], b.peak_factor) || !parse_positive(argv[i + 2], b.burst_fraction) ||
+                !parse_positive(argv[i + 3], b.mean_burst_s)) {
+                std::fprintf(stderr, "--bursts requires PEAK_FACTOR BURST_FRACTION MEAN_BURST_S\n");
+                return 1;
+            }
+            i += 3;
+            burst_override = b;
+        }
         else if (s == "--training-seed" && i + 1 < argc) {
             const std::string value = argv[++i];
             uint64_t seed = 0;
@@ -345,7 +569,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Unknown DQN routing variant '%s'\n", routing_name.c_str());
         return 1;
     }
-    const bool routing_experiment = routing_name != "legacy" || evaluation_streams != 1 || training_seed || record_trace;
+    const bool overrides = interarrival_override || target_override || burst_override ||
+                           prompts_override || episodes_override || beta_d_override || min_quality_override || dqn_ext_set ||
+                           mask_free_slot ||
+                           hybrid_actions;
+    const bool routing_experiment = routing_name != "legacy" || evaluation_streams != 1 || training_seed ||
+                                    record_trace || overrides;
     if (routing_experiment && (run_all || !configs.contains(config_name) ||
                               configs.at(config_name).fixed_small_latency_target <= 0.0)) {
         std::fprintf(stderr, "DQN routing experiment options require a fixed-model config\n");
@@ -364,8 +593,27 @@ int main(int argc, char** argv) {
             std::printf("Unknown config '%s'. Use --list.\n", config_name.c_str());
             return 1;
         }
+        Config cfg = it->second;
+        if (interarrival_override) cfg.mean_interarrival = *interarrival_override;
+        if (target_override) cfg.fixed_small_latency_target = *target_override;
+        if (burst_override) cfg.bursts = burst_override;
+        if (prompts_override) cfg.n_prompts = *prompts_override;
+        if (episodes_override) cfg.episodes = *episodes_override;
+        if (beta_d_override) cfg.beta_d = *beta_d_override;
+        if (min_quality_override) cfg.min_quality = min_quality_override;
+        if (teacher_episodes) {
+            if (routing_name == "legacy" || *teacher_episodes >= cfg.episodes) {
+                std::fprintf(stderr, "--teacher-episodes needs live DQN routing and fewer than --episodes\n");
+                return 1;
+            }
+            cfg.teacher_episodes = *teacher_episodes;
+            if (dqn_ext.cql_alpha <= 0.0) dqn_ext.cql_alpha = 1.0;
+        }
+        cfg.dqn_ext = dqn_ext;
+        cfg.mask_free_slot = mask_free_slot;
+        cfg.hybrid_actions = hybrid_actions;
         std::filesystem::create_directories(outdir);
-        run_benchmark(config_name, it->second, outdir, routing_name, evaluation_streams, training_seed, record_trace);
+        run_benchmark(config_name, cfg, outdir, routing_name, evaluation_streams, training_seed, record_trace);
         return 0;
     }
     usage();

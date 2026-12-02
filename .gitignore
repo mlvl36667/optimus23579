@@ -23,3 +23,8 @@ sweeps/
 .idea/
 *.swp
 .DS_Store
+
+# Remote conda env
+.conda/
+logs/
+*.log

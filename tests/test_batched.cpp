@@ -120,6 +120,153 @@ TEST(dqn_deadline_mask_filters_sleepers_and_keeps_fastest_fallback) {
     CHECK(dqn.allocate(prompt, gpus, pool, 0.0, &env)->gpu->id == 1);
 }
 
+TEST(dqn_hybrid_adds_active_gpu_first_action) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    auto gpus = create_gpu_pool(2, 1, 0);
+    const Prompt prompt{0, 0.0, 0.5, 256};
+    FixedModelDqnRouting routing{pool.front(), 3.0};
+    routing.require_free_slot = true;
+    routing.hybrid_active_first = true;
+    DQNAllocator dqn(1.0, 1.0, 0.01, 0.95, 1e-3, 2, 100, 5, 8, 0.0, 42, routing);
+
+    EnvObservation env;
+    env.gpus[0].power_state = "active";  // busy small GPU with free KV slots
+    env.gpus[0].active_count = 1;
+    env.gpus[0].active_remaining_tokens = {40.0};
+    env.gpus[1].power_state = "idle";
+    env.gpus[2].power_state = "idle";
+
+    // The heuristic consolidates onto the busy GPU; earliest finish would not.
+    const auto choice = active_gpu_first_choice(prompt, gpus, pool.front(), 0.0, env, 3.0);
+    CHECK(choice.has_value());
+    CHECK(choice->index == 0);
+    const auto mask = dqn.arrival_state(prompt, gpus, 0.0, &env)->dqn_action_mask;
+    CHECK(mask.size(0) == 7);
+    CHECK(mask[6].item<bool>());
+    CHECK(dqn.allocate(prompt, gpus, pool, 0.0, &env).has_value());
+
+    // A full GPU is excluded by the slot mask, so the rule moves on.
+    env.gpus[0].active_count = gpus[0].kv_cache_slots(pool.front());
+    env.gpus[0].active_remaining_tokens.assign(env.gpus[0].active_count, 40.0);
+    const auto moved = active_gpu_first_choice(prompt, gpus, pool.front(), 0.0, env, 3.0);
+    CHECK(moved.has_value() && moved->index != 0);
+    CHECK(dqn.arrival_state(prompt, gpus, 0.0, &env)->dqn_action_mask[6].item<bool>());
+}
+
+TEST(joint_dqn_masks_models_and_trains) {
+    const auto pool = default_llm_pool();  // Small, Medium, Large
+    FixedModelDqnRouting routing{pool.front(), 3.0};
+    routing.require_free_slot = true;
+    routing.hybrid_active_first = true;
+    routing.joint_models = pool;
+    DQNAllocator dqn(0.3, 0.995, 0.01, 0.95, 1e-3, 2, 100, 5, 8, 0.0, 42, routing);
+    auto gpus = create_gpu_pool(1, 1, 1);
+    const Prompt prompt{0, 0.0, 0.5, 256};
+    EnvObservation env;
+    for (int id = 0; id < 3; ++id) env.gpus[id].power_state = "idle";
+    const auto mask = dqn.arrival_state(prompt, gpus, 0.0, &env)->dqn_action_mask;
+    CHECK(mask.size(0) == 21);  // 3 models x 6 GPU groups + 3 hybrid actions
+    // The large model fits only the large GPU: its small-GPU group is masked.
+    CHECK(!mask[2 * 6 + 3].item<bool>());
+    CHECK(mask[2 * 6 + 5].item<bool>());
+    CHECK(mask[0].item<bool>() && mask[6].item<bool>());
+
+    PromptGenerator gen(0.5, 0.2, 0.2, 256, 42);
+    auto requests = gen.generate(30);
+    BatchedSimulator sim(gpus, pool);
+    const auto results = sim.run(dqn, requests, true);
+    CHECK(results.size() == requests.size());
+    CHECK(dqn.replay_size() == requests.size());
+    for (const auto& job : results) CHECK(job.llm.fits_on(job.gpu));
+}
+
+TEST(dqn_extensions_train_on_joint_routing) {
+    const auto pool = default_llm_pool();
+    auto gpus = create_gpu_pool(1, 1, 1);
+    PromptGenerator gen(0.5, 0.2, 0.05, 256, 42);
+    const auto requests = gen.generate(60);
+    for (int variant = 0; variant < 3; ++variant) {
+        FixedModelDqnRouting routing{pool.front(), 3.0};
+        routing.require_free_slot = true;
+        routing.hybrid_active_first = true;
+        routing.joint_models = pool;
+        DQNAllocator dqn(0.3, 0.995, 0.01, 0.95, 1e-3, 8, 200, 5, 16, 0.641, 42, routing);
+        DqnExtensions ext;
+        ext.dueling = true;
+        ext.prioritized = variant != 1;
+        ext.n_step = variant == 0 ? 1 : 3;
+        ext.quantiles = variant == 2 ? 8 : 0;
+        dqn.set_extensions(ext);
+        BatchedSimulator sim(gpus, pool);
+        CHECK(sim.run(dqn, requests, true).size() == requests.size());
+        // One stored transition per decision, n-step queue flushed at the end.
+        CHECK(dqn.replay_size() == requests.size());
+        dqn.reset_for_episode();
+        dqn.evaluation_mode = true;
+        BatchedSimulator eval(gpus, pool);
+        CHECK(eval.run(dqn, requests, false).size() == requests.size());
+    }
+}
+
+TEST(dqn_teacher_mode_reproduces_heuristic_and_learns) {
+    const auto pool = default_llm_pool();
+    auto gpus = create_gpu_pool(1, 1, 1);
+    PromptGenerator gen(0.5, 0.2, 0.05, 256, 7);
+    const auto requests = gen.generate(60);
+    FixedModelDqnRouting routing{pool.front(), 3.0};
+    routing.require_free_slot = true;
+    routing.hybrid_active_first = true;
+    routing.joint_models = pool;
+    DQNAllocator dqn(0.3, 0.995, 0.01, 0.95, 1e-3, 8, 200, 5, 16, 0.641, 42, routing);
+    DqnExtensions ext;
+    ext.n_step = 3;
+    ext.cql_alpha = 1.0;
+    dqn.set_extensions(ext);
+    ModelRuleAllocator teacher(ModelRule::adequate, GpuRule::active_first, 3.0, 0.6);
+    dqn.set_teacher(&teacher);
+    BatchedSimulator taught(gpus, pool);
+    const auto with_teacher = taught.run(dqn, requests, true);
+    BatchedSimulator alone(gpus, pool);
+    const auto heuristic = alone.run(teacher, requests, false);
+    // The teacher acts, so placements and quality match the heuristic exactly.
+    CHECK(with_teacher.size() == heuristic.size());
+    double q_teacher = 0.0, q_heuristic = 0.0;
+    for (const auto& job : with_teacher) q_teacher += job.quality;
+    for (const auto& job : heuristic) q_heuristic += job.quality;
+    CHECK(std::abs(q_teacher - q_heuristic) < 1e-9);
+    CHECK(dqn.teacher_matched() > 0);
+    CHECK(dqn.teacher_matched() + dqn.teacher_unmatched() == requests.size());
+    CHECK(dqn.replay_size() == dqn.teacher_matched());
+}
+
+TEST(latency_prediction_waits_for_other_model_to_drain) {
+    const auto pool = default_llm_pool();
+    const GPU gpu(0, Size::LARGE);
+    const Prompt prompt{0, 0.0, 0.5, 256};
+    GPUObservation same;
+    same.power_state = "active";
+    same.loaded_llm_size = Size::SMALL;
+    same.active_count = 1;
+    same.active_remaining_tokens = {200.0};
+    GPUObservation other = same;
+    other.loaded_llm_size = Size::LARGE;
+    // Joining SmallLM's batch is immediate; switching from LargeLM must wait.
+    CHECK(predict_fixed_model_latency(prompt, gpu, pool[0], 0.0, other) >
+          predict_fixed_model_latency(prompt, gpu, pool[0], 0.0, same) + 1.0);
+}
+
+TEST(quality_rule_picks_smallest_adequate_model) {
+    const auto pool = default_llm_pool();
+    auto gpus = create_gpu_pool(1, 1, 1);
+    EnvObservation env;
+    for (int id = 0; id < 3; ++id) env.gpus[id].power_state = "idle";
+    ModelRuleAllocator rule(ModelRule::adequate, GpuRule::active_first, 3.0, 0.6);
+    CHECK(rule.allocate(Prompt{0, 0.0, 0.3, 256}, gpus, pool, 0.0, &env)->llm.size == Size::SMALL);
+    CHECK(rule.allocate(Prompt{1, 0.0, 0.8, 256}, gpus, pool, 0.0, &env)->llm.size == Size::MEDIUM);
+    CHECK(rule.allocate(Prompt{2, 0.0, 1.0, 256}, gpus, pool, 0.0, &env)->llm.size == Size::LARGE);
+    CHECK(ModelRuleAllocator(ModelRule::middle, GpuRule::earliest, 3.0, 0.6).name() == "medium_earliest");
+}
+
 TEST(dqn_masked_training_handles_successors_and_terminal_drain) {
     const std::vector<LLM> pool{default_llm_pool().front()};
     const auto gpus = create_gpu_pool(1, 1, 1);

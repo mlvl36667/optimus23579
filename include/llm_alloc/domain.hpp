@@ -96,14 +96,28 @@ struct Prompt {
 // ---------------------------------------------------------------------------
 std::vector<GPU> create_gpu_pool(int n_small = 2, int n_medium = 2, int n_large = 1);
 
-// Generate prompts with Gaussian difficulty and Poisson (exponential) arrival.
+// Optional bursty arrivals: a two-state Markov-modulated Poisson process
+// (MMPP-2) with the same long-run mean rate as the plain Poisson stream.
+// The burst state lasts Exp(mean_burst_s) and arrives at peak_factor times
+// the mean rate; the quiet state fills the remaining (1 - burst_fraction) of
+// the time at the rate that preserves the mean. Requires
+// peak_factor * burst_fraction < 1.
+struct BurstProfile {
+    double peak_factor = 4.0;
+    double burst_fraction = 0.2;
+    double mean_burst_s = 2.0;
+};
+
+// Generate prompts with Gaussian difficulty and Poisson (exponential) arrival,
+// or MMPP-2 arrival when a burst profile is given.
 class PromptGenerator {
 public:
     PromptGenerator(double mean_difficulty = 0.5,
                     double std_difficulty = 0.2,
                     double mean_interarrival = 1.0,
                     int mean_input_tokens = 256,
-                    std::optional<uint64_t> rng_seed = std::nullopt);
+                    std::optional<uint64_t> rng_seed = std::nullopt,
+                    std::optional<BurstProfile> bursts = std::nullopt);
 
     std::vector<Prompt> generate(int n = 1);
 
@@ -115,6 +129,11 @@ private:
     std::mt19937_64 rng_;
     int next_id_ = 0;
     double clock_ = 0.0;
+    std::optional<BurstProfile> bursts_;
+    bool in_burst_ = false;
+    double state_left_s_ = 0.0;
+
+    double next_interarrival(std::exponential_distribution<double>& poisson);
 };
 
 }  // namespace llm_alloc
