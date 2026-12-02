@@ -7,7 +7,8 @@
 # e.g. EXTRA_ARGS=--hybrid-actions BIN=./build-hybrid/llm_benchmark.
 # MAX_PARALLEL caps concurrently running tasks (SLURM array throttle).
 # VARIANTS="flags A;flags B" runs every rate x seed once per flag set (each
-# variant gets its own result directory); STREAM_S sets the stream length.
+# variant gets its own result directory); STREAM_S sets the stream length;
+# SEEDS="42 43 44" (default) lists the DQN training seeds.
 # SITE_ARGS defaults per cluster: the ie350-gpu "gpu" partition needs the
 # student account/QOS; elsewhere (e.g. ethnode, 6 h limit) the default partition.
 set -euo pipefail
@@ -18,7 +19,8 @@ mkdir -p "${OUT}" logs
 : > "${OUT}/tasks.txt"
 IFS=';' read -r -a VARS <<< "${VARIANTS:-}"
 [ ${#VARS[@]} -gt 0 ] || VARS=("")
-for r in "${RATES[@]}"; do for v in "${VARS[@]}"; do for s in 42 43 44; do
+read -r -a SEED_LIST <<< "${SEEDS:-42 43 44}"
+for r in "${RATES[@]}"; do for v in "${VARS[@]}"; do for s in "${SEED_LIST[@]}"; do
   echo "${r} ${s} ${v}" | sed 's/ *$//' >> "${OUT}/tasks.txt"
 done; done; done
 N=$(wc -l < "${OUT}/tasks.txt")
