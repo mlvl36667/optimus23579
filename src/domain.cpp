@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sstream>
+#include <string>
 #include <stdexcept>
 
 namespace llm_alloc {
@@ -188,9 +190,89 @@ PromptGenerator::PromptGenerator(double mean_difficulty, double std_difficulty,
         state_left_s_ = std::exponential_distribution<double>(
             1.0 / (in_burst_ ? b.mean_burst_s : mean_quiet_s))(rng_);
     }
+    schedule_ = workload().schedule;
+    if (schedule_)
+        schedule_offset_ = std::uniform_real_distribution<double>(0.0, schedule_->period())(rng_);
+}
+
+WorkloadOptions& workload() {
+    static WorkloadOptions options;
+    return options;
+}
+
+double RateSchedule::period() const {
+    double total = 0.0;
+    for (const auto& phase : phases) total += phase.second;
+    return total;
+}
+
+double RateSchedule::mean_rate() const {
+    double requests = 0.0;
+    for (const auto& phase : phases) requests += phase.first * phase.second;
+    return requests / period();
+}
+
+RateSchedule::Point RateSchedule::at(double t) const {
+    double position = std::fmod(std::max(0.0, t), period());
+    for (size_t i = 0; i < phases.size(); ++i) {
+        if (position < phases[i].second || i + 1 == phases.size())
+            return {i, phases[i].first, std::max(1e-9, phases[i].second - position)};
+        position -= phases[i].second;
+    }
+    throw std::logic_error("RateSchedule without phases");
+}
+
+RateSchedule RateSchedule::parse(const std::string& text) {
+    RateSchedule schedule;
+    std::stringstream items(text);
+    std::string item;
+    while (std::getline(items, item, ',')) {
+        const auto colon = item.find(':');
+        if (colon == std::string::npos) throw std::invalid_argument("rate schedule item needs RATE:SECONDS");
+        size_t used_rate = 0, used_seconds = 0;
+        const double rate = std::stod(item.substr(0, colon), &used_rate);
+        const double seconds = std::stod(item.substr(colon + 1), &used_seconds);
+        if (used_rate != colon || used_seconds != item.size() - colon - 1 || !(rate > 0.0) || !(seconds > 0.0) ||
+            !std::isfinite(rate) || !std::isfinite(seconds))
+            throw std::invalid_argument("rate schedule needs positive RATE:SECONDS items");
+        schedule.phases.emplace_back(rate, seconds);
+    }
+    if (schedule.phases.empty()) throw std::invalid_argument("empty rate schedule");
+    return schedule;
 }
 
 double PromptGenerator::next_interarrival(std::exponential_distribution<double>& poisson) {
+    if (schedule_) {
+        // Piecewise-constant rate (schedule phase x burst state); exponential
+        // gaps are memoryless, so redraw at every phase or burst boundary.
+        double elapsed = 0.0;
+        for (;;) {
+            const auto point = schedule_->at(clock_ + elapsed + schedule_offset_);
+            double rate = point.rate, horizon = point.left_s;
+            if (bursts_) {
+                const auto& b = *bursts_;
+                rate *= in_burst_ ? b.peak_factor
+                                  : (1.0 - b.peak_factor * b.burst_fraction) / (1.0 - b.burst_fraction);
+                horizon = std::min(horizon, state_left_s_);
+            }
+            const double dt = std::exponential_distribution<double>(rate)(rng_);
+            if (dt < horizon) {
+                if (bursts_) state_left_s_ -= dt;
+                return elapsed + dt;
+            }
+            elapsed += horizon;
+            if (bursts_) {
+                state_left_s_ -= horizon;
+                if (state_left_s_ <= 1e-12) {
+                    const auto& b = *bursts_;
+                    in_burst_ = !in_burst_;
+                    const double mean_quiet_s = b.mean_burst_s * (1.0 - b.burst_fraction) / b.burst_fraction;
+                    state_left_s_ = std::exponential_distribution<double>(
+                        1.0 / (in_burst_ ? b.mean_burst_s : mean_quiet_s))(rng_);
+                }
+            }
+        }
+    }
     if (!bursts_) return poisson(rng_);
     const auto& b = *bursts_;
     const double mean_rate = 1.0 / mean_interarrival_;
@@ -239,6 +321,7 @@ std::vector<Prompt> PromptGenerator::generate(int n) {
         // round to 4 decimals (matches Python round(diff, 4))
         p.difficulty = std::round(diff * 10000.0) / 10000.0;
         p.input_tokens = tokens;
+        if (schedule_) p.phase = static_cast<int>(schedule_->at(clock_ + schedule_offset_).phase);
         prompts.push_back(p);
     }
     return prompts;

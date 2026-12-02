@@ -97,6 +97,7 @@ struct Prompt {
     double difficulty = 0.0;       // 0.1 - 1.0 (Gaussian, clipped)
     int input_tokens = 0;
     int output_tokens = 0;         // filled after allocation
+    int phase = -1;                // rate-schedule phase at arrival (-1: no schedule)
     // assigned_gpu / assigned_llm are not needed by the simulators (they carry
     // the decision separately), so they are omitted here.
 };
@@ -117,6 +118,27 @@ struct BurstProfile {
     double burst_fraction = 0.2;
     double mean_burst_s = 2.0;
 };
+
+// Non-stationary load: a cyclic sequence of (rate in requests/s, duration in s)
+// phases. Each generator starts at a random point of the cycle (drawn from its
+// seed), so every training episode and evaluation stream sees a different
+// stretch of the same day-like pattern. Bursts (MMPP-2) multiply the phase rate.
+struct RateSchedule {
+    std::vector<std::pair<double, double>> phases;
+    struct Point { size_t phase; double rate; double left_s; };
+    double period() const;
+    double mean_rate() const;
+    Point at(double t) const;  // t >= 0, wraps around the cycle
+    // "25:20,100:10" = 25 requests/s for 20 s, then 100 requests/s for 10 s.
+    static RateSchedule parse(const std::string& text);
+};
+
+// Process-wide workload options (like physics()): when a schedule is set, every
+// PromptGenerator follows it and mean_interarrival is ignored.
+struct WorkloadOptions {
+    std::optional<RateSchedule> schedule;
+};
+WorkloadOptions& workload();
 
 // Generate prompts with Gaussian difficulty and Poisson (exponential) arrival,
 // or MMPP-2 arrival when a burst profile is given.
@@ -141,6 +163,8 @@ private:
     double clock_ = 0.0;
     std::optional<BurstProfile> bursts_;
     bool in_burst_ = false;
+    std::optional<RateSchedule> schedule_;
+    double schedule_offset_ = 0.0;
     double state_left_s_ = 0.0;
 
     double next_interarrival(std::exponential_distribution<double>& poisson);

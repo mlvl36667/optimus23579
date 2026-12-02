@@ -444,6 +444,82 @@ TEST(dqn_agf_exploration_reproduces_active_gpu_first) {
     CHECK_CLOSE(e_got, e_expected, 1e-9 * e_expected);
 }
 
+TEST(rate_schedule_parses_and_wraps) {
+    const auto schedule = RateSchedule::parse("25:20,100:10");
+    CHECK(schedule.phases.size() == 2);
+    CHECK_CLOSE(schedule.period(), 30.0, 1e-12);
+    CHECK_CLOSE(schedule.mean_rate(), 50.0, 1e-12);
+    CHECK(schedule.at(5.0).phase == 0 && std::abs(schedule.at(5.0).left_s - 15.0) < 1e-9);
+    CHECK(schedule.at(25.0).phase == 1 && schedule.at(25.0).rate == 100.0);
+    CHECK(schedule.at(35.0).phase == 0);  // wraps around
+    bool rejected = false;
+    try { (void)RateSchedule::parse("25:0"); } catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+}
+
+TEST(scheduled_generator_follows_phase_rates_from_a_seeded_offset) {
+    workload().schedule = RateSchedule::parse("20:30,200:30");
+    PromptGenerator a(0.5, 0.2, 1.0, 256, 1), b(0.5, 0.2, 1.0, 256, 2);
+    const auto prompts = a.generate(66000);  // about 600 s, 10 cycles
+    const auto other = b.generate(50);
+    workload().schedule.reset();
+    std::vector<double> count(2);
+    for (const auto& p : prompts) { CHECK(p.phase == 0 || p.phase == 1); count[static_cast<size_t>(p.phase)] += 1; }
+    const double seconds = prompts.back().arrival_time;
+    // Each phase covers half the time: observed rates within 3 %.
+    CHECK(std::abs(count[0] / (seconds / 2) - 20.0) < 0.6);
+    CHECK(std::abs(count[1] / (seconds / 2) - 200.0) < 6.0);
+    CHECK(prompts.front().arrival_time != other.front().arrival_time);  // different offsets
+}
+
+TEST(scheduled_bursts_keep_the_mean_rate) {
+    // Bursts multiply the phase rate without changing its mean. MMPP rates
+    // scatter by +-15 % over 2000 s (as without a schedule), so average seeds.
+    workload().schedule = RateSchedule::parse("50:20,100:20");
+    double bursty_sum = 0.0;
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+        PromptGenerator gen(0.5, 0.2, 1.0, 256, seed, BurstProfile{8.0, 0.1, 2.0});
+        const auto prompts = gen.generate(150000);
+        bursty_sum += prompts.size() / prompts.back().arrival_time;
+    }
+    PromptGenerator smooth(0.5, 0.2, 1.0, 256, 1);
+    const auto prompts = smooth.generate(150000);
+    workload().schedule.reset();
+    CHECK(std::abs(bursty_sum / 6.0 - 75.0) < 7.5);
+    CHECK(std::abs(prompts.size() / prompts.back().arrival_time - 75.0) < 1.0);
+}
+
+TEST(adaptive_rule_matches_agf_when_calm_and_never_misses_more_under_bursts) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(2, 2, 1);
+    ActiveGpuFirstAllocator agf(3.0);
+    ModelRuleAllocator adaptive(ModelRule::smallest, GpuRule::adaptive, 3.0, 0.0);
+    CHECK(adaptive.name() == "small_adaptive");
+    // Calm: every AGF placement is fast, so the two rules coincide.
+    PromptGenerator calm_gen(0.5, 0.2, 0.5, 256, 3);
+    const auto calm = calm_gen.generate(100);
+    BatchedSimulator s1(gpus, pool), s2(gpus, pool);
+    const auto r1 = s1.run(agf, calm), r2 = s2.run(adaptive, calm);
+    double e1 = 0.0, e2 = 0.0;
+    for (const auto& r : r1) e1 += r.energy;
+    for (const auto& r : r2) e2 += r.energy;
+    CHECK_CLOSE(e2, e1, 1e-9 * e1);
+    // Bursts: spreading over the awake GPUs never adds misses.
+    PromptGenerator burst_gen(0.5, 0.2, 0.005, 256, 4, BurstProfile{8.0, 0.1, 2.0});
+    const auto bursty = burst_gen.generate(12000);
+    BatchedSimulator s3(gpus, pool), s4(gpus, pool);
+    const auto late = [](const std::vector<JobResult>& rs) {
+        return std::count_if(rs.begin(), rs.end(), [](const JobResult& r) { return r.latency > 3.0; });
+    };
+    const auto l_agf = late(s3.run(agf, bursty)), l_adaptive = late(s4.run(adaptive, bursty));
+    CHECK(l_agf > 0);
+    CHECK(l_adaptive <= l_agf);
+    BurstDetector detector;
+    bool spread = false;
+    for (const auto& p : bursty) spread = detector.spreading(p.arrival_time) || spread;
+    CHECK(spread);
+}
+
 TEST(finite_horizon_distinguishes_identical_fleets_at_different_stages) {
     QLearningAllocator learner;
     learner.set_finite_horizon(3);

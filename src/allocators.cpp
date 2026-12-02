@@ -421,11 +421,51 @@ ModelRuleAllocator::ModelRuleAllocator(ModelRule model_rule, GpuRule gpu_rule,
         throw std::invalid_argument("model-rule allocators need a positive finite latency target");
 }
 
+std::optional<ActiveGpuFirstChoice> spread_choice(
+    const Prompt& prompt, const std::vector<GPU>& gpus, const LLM& model,
+    double current_time, const EnvObservation& env) {
+    std::optional<ActiveGpuFirstChoice> best;
+    double best_score = 0.0;
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        const GPU& gpu = gpus[i];
+        if (!model.fits_on(gpu)) continue;
+        const GPUObservation* state = env.get(gpu.id);
+        if (!state) continue;
+        const int slots = gpu.kv_cache_slots(model);
+        const int load = state->active_count + state->waiting_count;
+        if (slots <= 0 || load >= slots || state->power_state == "sleep" || state->power_state == "waking")
+            continue;
+        const double throughput = slots / decode_step_duration(model, gpu, slots);
+        const double score = (load + 1) / throughput;
+        if (!best || score < best_score - 1e-12) {
+            best = ActiveGpuFirstChoice{i, predict_fixed_model_latency(prompt, gpu, model, current_time, *state)};
+            best_score = score;
+        }
+    }
+    return best;
+}
+
+bool BurstDetector::spreading(double t) {
+    if (t < last_) {  // a new stream restarts the clock
+        arrivals_.clear();
+        spread_until_ = -1.0;
+    }
+    last_ = t;
+    arrivals_.push_back(t);
+    while (!arrivals_.empty() && arrivals_.front() < t - long_s) arrivals_.pop_front();
+    const auto recent = std::count_if(arrivals_.begin(), arrivals_.end(), [&](double a) { return a >= t - short_s; });
+    const double short_rate = recent / short_s;
+    const double long_rate = arrivals_.size() / std::clamp(t, short_s, long_s);
+    if (t >= short_s && short_rate >= min_rate && short_rate > ratio * long_rate) spread_until_ = t + hold_s;
+    return t < spread_until_;
+}
+
 std::string ModelRuleAllocator::name() const {
     const char* model = model_rule_ == ModelRule::smallest ? "small"
                       : model_rule_ == ModelRule::middle ? "medium"
                       : model_rule_ == ModelRule::largest ? "large" : "quality";
-    return std::string(model) + (gpu_rule_ == GpuRule::active_first ? "_agf" : "_earliest");
+    return std::string(model) + (gpu_rule_ == GpuRule::active_first ? "_agf"
+                                 : gpu_rule_ == GpuRule::earliest ? "_earliest" : "_adaptive");
 }
 
 std::optional<AllocationDecision> ModelRuleAllocator::allocate(
@@ -449,13 +489,18 @@ std::optional<AllocationDecision> ModelRuleAllocator::allocate(
             if (compute_quality(prompt, *model) >= min_quality_) candidates.push_back(model);
         if (candidates.empty()) candidates = {models.back()};
     }
+    const bool spread = gpu_rule_ == GpuRule::adaptive && burst_.spreading(current_time);
+    const GpuRule rule = gpu_rule_ == GpuRule::adaptive ? GpuRule::active_first : gpu_rule_;
     // Take the first (smallest) candidate that meets the response target;
     // when none does, the candidate predicted to finish first.
     std::optional<std::pair<ActiveGpuFirstChoice, const LLM*>> fastest;
     for (const LLM* model : candidates) {
-        const auto choice = gpu_rule_ == GpuRule::active_first
-            ? active_gpu_first_choice(prompt, gpus, *model, current_time, *env, latency_target_s_)
-            : earliest_completion_choice(prompt, gpus, *model, current_time, *env);
+        std::optional<ActiveGpuFirstChoice> spread_to;
+        if (spread) spread_to = spread_choice(prompt, gpus, *model, current_time, *env);
+        const auto choice = spread_to ? spread_to
+            : rule == GpuRule::earliest
+            ? earliest_completion_choice(prompt, gpus, *model, current_time, *env)
+            : active_gpu_first_choice(prompt, gpus, *model, current_time, *env, latency_target_s_);
         if (!choice) continue;
         if (choice->latency <= latency_target_s_) return AllocationDecision(&gpus[choice->index], *model);
         if (!fastest || choice->latency < fastest->first.latency) fastest = {{*choice, model}};

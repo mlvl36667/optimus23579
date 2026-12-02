@@ -1,6 +1,8 @@
 // Heuristic allocators for the LLM-allocation problem.
 #pragma once
 
+#include <deque>
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -104,7 +106,28 @@ public:
 // or the largest model, or the smallest model meeting the quality floor) with a
 // GPU rule (Active-GPU-first or earliest completion).
 enum class ModelRule { smallest, middle, largest, adequate };
-enum class GpuRule { active_first, earliest };
+// Speed-aware least loaded for one model over the awake GPUs with a free
+// KV slot: (load + 1) / full-batch throughput. Sleeping and waking GPUs are
+// skipped (a wake takes longer than a burst); nullopt when none qualifies.
+std::optional<ActiveGpuFirstChoice> spread_choice(
+    const Prompt& prompt, const std::vector<GPU>& gpus, const LLM& model,
+    double current_time, const EnvObservation& env);
+
+// adaptive: a burst detector on the arrival stream. Waking a GPU takes
+// seconds, so reacting to a long queue is too late; instead, when the arrival
+// rate of the last 2 s exceeds twice that of the last 30 s (and 10/s), the
+// rule spreads load over the whole fleet (spread_choice) for hold_s seconds,
+// keeping GPUs awake through the next bursts; otherwise it consolidates with
+// Active-GPU-first.
+enum class GpuRule { active_first, earliest, adaptive };
+struct BurstDetector {
+    double short_s = 2.0, long_s = 30.0, ratio = 2.0, min_rate = 10.0, hold_s = 30.0;
+    // Records an arrival at time t and returns true while load is spread.
+    bool spreading(double t);
+private:
+    std::deque<double> arrivals_;
+    double spread_until_ = -1.0, last_ = -1.0;
+};
 
 class ModelRuleAllocator : public Allocator {
 public:
@@ -120,6 +143,7 @@ private:
     GpuRule gpu_rule_;
     double latency_target_s_;
     double min_quality_;
+    BurstDetector burst_;
 };
 
 // --- DifficultyAllocator ---

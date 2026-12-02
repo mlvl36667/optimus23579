@@ -55,6 +55,8 @@ struct Config {
     bool gpu_features = false;          // per-GPU DQN state features
     double explore_agf = 0.0;           // share of exploratory steps that follow Active-GPU-first
     std::optional<double> epsilon_min;  // DQN exploration floor (default 0.01)
+    double miss_penalty_mwh = 30.0;     // slo objective: cost of one missed deadline
+    double quality_penalty_mwh = 300.0; // slo objective: cost per unit of quality below the floor
 };
 
 std::map<std::string, Config> make_configs() {
@@ -151,6 +153,7 @@ struct Evaluation {
     double quality_violation_rate = 0.0;
     std::map<std::string, double> model_share;
     json trace;
+    json phases;  // per rate-schedule phase (non-stationary load only)
 };
 
 std::string run_benchmark(const std::string& name, Config cfg,
@@ -168,6 +171,16 @@ std::string run_benchmark(const std::string& name, Config cfg,
 
     RewardWeights weights = RewardWeights::profile(cfg.objective);
     if (cfg.min_quality) weights.min_quality = *cfg.min_quality;
+    if (cfg.objective == "slo") {
+        if (cfg.fixed_small_latency_target <= 0.0)
+            throw std::invalid_argument("the slo objective needs a config with a response target");
+        constexpr double joule_per_mwh = 3.6;
+        weights.deadline_s = cfg.fixed_small_latency_target;
+        weights.deadline_miss_penalty = cfg.miss_penalty_mwh * joule_per_mwh;
+        weights.min_quality_penalty = cfg.quality_penalty_mwh * joule_per_mwh;
+        // With one fixed model the answer quality is not a decision.
+        if (!cfg.joint) weights.min_quality = 0.0;
+    }
     std::vector<LLM> llm_pool = default_llm_pool();
     const bool fixed_routing = cfg.fixed_small_latency_target > 0.0;
     const auto variant = routing_variants.at(routing_name);
@@ -264,6 +277,28 @@ std::string run_benchmark(const std::string& name, Config cfg,
             });
             Evaluation evaluation{aggregate(alloc.name(), results, sim.total_idle_energy, sim.dropped, &gpus),
                                   1.0 - static_cast<double>(on_time) / eval_prompts.size(), sim.wake_energy};
+            if (const auto& schedule = workload().schedule; schedule && !results.empty()) {
+                const size_t n_phases = schedule->phases.size();
+                std::vector<double> count(n_phases), energy(n_phases), cost(n_phases), late(n_phases),
+                    below(n_phases);
+                for (const auto& job : results) {
+                    if (job.prompt.phase < 0) continue;
+                    const auto i = static_cast<size_t>(job.prompt.phase);
+                    count[i] += 1.0;
+                    energy[i] += job.energy;
+                    cost[i] -= job.reward;
+                    late[i] += job.latency > cfg.fixed_small_latency_target;
+                    below[i] += cfg.joint && job.quality < weights.min_quality;
+                }
+                evaluation.phases = json::array();
+                for (size_t i = 0; i < n_phases; ++i) {
+                    const double n = std::max(1.0, count[i]);
+                    evaluation.phases.push_back({{"phase", i}, {"rate", schedule->phases[i].first},
+                        {"n_jobs", count[i]}, {"energy_per_request_mwh", energy[i] / n / 3.6},
+                        {"slo_cost_per_request_mwh", cost[i] / n / 3.6},
+                        {"deadline_miss_rate", late[i] / n}, {"quality_violation_rate", below[i] / n}});
+                }
+            }
             if (cfg.joint && !results.empty()) {
                 const auto below_floor = std::count_if(results.begin(), results.end(), [&](const JobResult& job) {
                     return job.quality < weights.min_quality;
@@ -308,11 +343,15 @@ std::string run_benchmark(const std::string& name, Config cfg,
                                                                   target, weights.min_quality));
         heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::earliest,
                                                                   target, weights.min_quality));
+        heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::adequate, GpuRule::adaptive,
+                                                                  target, weights.min_quality));
     } else if (fixed_routing) {
         heuristics.push_back(std::make_unique<LeastLoadedAllocator>(true));
         heuristics.push_back(std::make_unique<SpeedAwareLeastLoadedAllocator>());
         heuristics.push_back(std::make_unique<ActiveGpuFirstAllocator>(cfg.fixed_small_latency_target));
         heuristics.push_back(std::make_unique<EarliestCompletionAllocator>());
+        heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::smallest, GpuRule::adaptive,
+                                                                  cfg.fixed_small_latency_target, 0.0));
     } else {
         heuristics = all_heuristic_allocators(cfg.seed);
     }
@@ -335,7 +374,11 @@ std::string run_benchmark(const std::string& name, Config cfg,
                 ? json(m.system_energy / m.n_jobs) : json(nullptr);
             row["deadline_miss_rate"] = evaluation.deadline_miss_rate;
             row["wake_energy_j"] = evaluation.wake_energy;
+            row["energy_per_request_mwh"] = m.n_jobs > 0
+                ? json(m.system_energy / m.n_jobs / 3.6) : json(nullptr);
+            row["slo_cost_per_request_mwh"] = -m.mean_reward / 3.6;  // = energy only unless objective slo
         }
+        if (!evaluation.phases.is_null()) row["phases"] = evaluation.phases;
         if (cfg.joint) {
             row["quality_violation_rate"] = evaluation.quality_violation_rate;
             row["model_share"] = evaluation.model_share;
@@ -372,6 +415,17 @@ std::string run_benchmark(const std::string& name, Config cfg,
         result["credit"] = {{"decision_service", credit_options().decision_service},
                             {"request_energy", credit_options().request_energy}};
         result["gpu_features"] = cfg.gpu_features;
+        result["objective"] = cfg.objective;
+        if (cfg.objective == "slo")
+            result["slo"] = {{"deadline_s", weights.deadline_s}, {"miss_penalty_mwh", cfg.miss_penalty_mwh},
+                             {"quality_floor", weights.min_quality},
+                             {"quality_penalty_mwh_per_unit", cfg.quality_penalty_mwh}};
+        if (const auto& schedule = workload().schedule) {
+            result["rate_schedule"] = json::array();
+            for (const auto& phase : schedule->phases)
+                result["rate_schedule"].push_back({{"rate", phase.first}, {"seconds", phase.second}});
+            result["rate_schedule_mean"] = schedule->mean_rate();
+        }
         result["exploration"] = {{"explore_agf", cfg.explore_agf},
                                  {"epsilon_min", cfg.epsilon_min.value_or(0.01)}};
         result["evaluation_seed"] = first_evaluation_seed;
@@ -459,7 +513,8 @@ int main(int argc, char** argv) {
     std::optional<int> prompts_override, episodes_override;
     std::optional<double> beta_d_override, min_quality_override;
     bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
-    std::optional<double> explore_agf, epsilon_min;
+    std::optional<double> explore_agf, epsilon_min, miss_penalty_mwh, quality_penalty_mwh;
+    std::optional<std::string> objective_override;
     DqnExtensions dqn_ext;
     std::optional<int> teacher_episodes;
     bool dqn_ext_set = false;
@@ -481,7 +536,9 @@ int main(int argc, char** argv) {
                     "                       [--bursts PEAK_FACTOR BURST_FRACTION MEAN_BURST_S]\n"
                     "  Physics sensitivity: [--wake-scale X] [--sleep-timeout S] [--batch-slowdown C]\n"
                     "  Reward credit:       [--decision-credit] [--request-energy]\n"
-                    "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n");
+                    "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
+                    "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
+                    "                       [--rate-schedule RATE:SECONDS,...]\n");
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -506,6 +563,24 @@ int main(int argc, char** argv) {
         else if (s == "--hybrid-actions") hybrid_actions = true;
         else if (s == "--decision-credit") credit_options().decision_service = true;
         else if (s == "--gpu-features") gpu_features = true;
+        else if (s == "--objective" && i + 1 < argc) {
+            objective_override = argv[++i];
+            try { (void)RewardWeights::profile(*objective_override); }
+            catch (const std::invalid_argument& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
+        } else if ((s == "--miss-penalty-mwh" || s == "--quality-penalty-mwh") && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value)) {
+                std::fprintf(stderr, "%s requires a positive number\n", s.c_str());
+                return 1;
+            }
+            (s == "--miss-penalty-mwh" ? miss_penalty_mwh : quality_penalty_mwh) = value;
+        } else if (s == "--rate-schedule" && i + 1 < argc) {
+            try { workload().schedule = RateSchedule::parse(argv[++i]); }
+            catch (const std::exception& error) {
+                std::fprintf(stderr, "--rate-schedule: %s\n", error.what());
+                return 1;
+            }
+        }
         else if ((s == "--explore-agf" || s == "--epsilon-min") && i + 1 < argc) {
             double value = 0.0;
             if (!parse_positive(argv[++i], value) || value > 1.0) {
@@ -616,7 +691,8 @@ int main(int argc, char** argv) {
     const bool overrides = interarrival_override || target_override || burst_override ||
                            prompts_override || episodes_override || beta_d_override || min_quality_override || dqn_ext_set ||
                            mask_free_slot ||
-                           hybrid_actions || gpu_features || explore_agf || epsilon_min;
+                           hybrid_actions || gpu_features || explore_agf || epsilon_min ||
+                           objective_override || workload().schedule.has_value();
     const bool routing_experiment = routing_name != "legacy" || evaluation_streams != 1 || training_seed ||
                                     record_trace || overrides;
     if (routing_experiment && (run_all || !configs.contains(config_name) ||
@@ -659,6 +735,13 @@ int main(int argc, char** argv) {
         cfg.gpu_features = gpu_features;
         cfg.explore_agf = explore_agf.value_or(0.0);
         cfg.epsilon_min = epsilon_min;
+        if (objective_override) cfg.objective = *objective_override;
+        if (miss_penalty_mwh) cfg.miss_penalty_mwh = *miss_penalty_mwh;
+        if (quality_penalty_mwh) cfg.quality_penalty_mwh = *quality_penalty_mwh;
+        if ((miss_penalty_mwh || quality_penalty_mwh) && cfg.objective != "slo") {
+            std::fprintf(stderr, "--miss-penalty-mwh/--quality-penalty-mwh need --objective slo\n");
+            return 1;
+        }
         if (cfg.explore_agf > 0.0 && (routing_name == "legacy" || cfg.joint)) {
             std::fprintf(stderr, "--explore-agf needs fixed-model live DQN routing\n");
             return 1;
