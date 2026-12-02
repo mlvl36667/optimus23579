@@ -1,0 +1,324 @@
+<title>LLM-elhelyezés kísérletek</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a reference document to scan
+   IDEA an engineering datasheet / run sheet for a compute campaign
+   PICTURE a job timeline across the two servers, today 11:00–17:00, with a "now" line
+   COLOUR white ground, black ink, cobalt title strip, pale cobalt zones, green done / amber running
+   TYPE Space Grotesk 600 + Inter
+   LAYOUT cobalt strip with title and ask; timeline full width beneath; then sections in one 1000px column */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0c0f1a,#e6e9f5);--mute:light-dark(#4a5068,#9aa2bd);--rule:light-dark(#d9def0,#252b44);--zone:light-dark(#eef2ff,#121a33);--co:light-dark(#1240e0,#5b7cff);--strip:light-dark(#1240e0,#13235f);--done:light-dark(#1f8a4c,#3fbf74);--run:light-dark(#d98a00,#f0a929);--plan:light-dark(#9aa7d6,#4b5785)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1040px;margin:0 auto}
+.strip{background:var(--strip);color:#fff;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + clamp(28px,4vw,48px))}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1}
+h1{font-size:clamp(30px,4.6vw,48px);margin:0 0 14px}
+h2{font-size:clamp(22px,2.6vw,28px);margin:0 0 14px}
+h3{font-size:18px;margin:22px 0 8px}
+.lede{font-size:18px;max-width:70ch;margin:0}
+.meta{margin-top:14px;font-size:14px;opacity:.85}
+.warn{margin-top:16px;background:rgba(255,255,255,.14);border-left:3px solid #fff;padding:10px 14px;font-size:15px;max-width:80ch}
+section{border-top:1px solid var(--rule)}
+p{max-width:75ch}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:600;color:var(--mute);font-size:13px;border-bottom:1.5px solid var(--ink)}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+code{font:13.5px/1.5 ui-monospace,Menlo,monospace;background:var(--zone);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+pre{background:var(--zone);padding:14px 16px;border-radius:4px;overflow-x:auto;font:13.5px/1.55 ui-monospace,Menlo,monospace;margin:10px 0 18px}
+pre code{background:none;padding:0}
+ul,ol{padding-left:22px;max-width:78ch}li{margin:4px 0}
+.zone{background:var(--zone);border-radius:6px;padding:16px 18px;margin:14px 0}
+.tl{margin-top:8px}
+.tl-axis,.tl-row{display:grid;grid-template-columns:minmax(120px,190px) minmax(0,1fr);gap:12px;align-items:center}
+.tl-row{padding-block:7px;border-bottom:1px solid var(--rule)}
+.tl-host{font-family:"Space Grotesk",sans-serif;font-weight:600;font-size:13px;color:var(--mute);padding-top:14px}
+.tl-name{font-size:14px;line-height:1.25}.tl-name b{font-weight:600}.tl-name span{display:block;color:var(--mute);font-size:13px}
+.track{position:relative;height:26px;background:linear-gradient(90deg,var(--rule) 1px,transparent 1px) 0 0/16.666% 100%}
+.bar{position:absolute;top:3px;height:20px;border-radius:3px;font-size:12px;line-height:20px;padding-inline:6px;color:#fff;white-space:nowrap;overflow:hidden}
+.bar.done{background:var(--done)}.bar.run{background:var(--run);color:#1a1200}.bar.plan{background:var(--plan)}
+.now{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--co)}
+.ticks{position:relative;height:18px;font-size:12px;color:var(--mute)}
+.ticks span{position:absolute;transform:translateX(-50%);font-variant-numeric:tabular-nums}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13px;color:var(--mute);margin-top:10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:6px}
+.qs{display:grid;grid-template-columns:repeat(auto-fit,minmax(17em,1fr));gap:12px;margin-top:12px}
+.q{border:1px solid var(--rule);border-top:3px solid var(--co);padding:12px 14px;border-radius:4px}
+.q b{font-family:"Space Grotesk",sans-serif;display:block;margin-bottom:4px}
+.q p{margin:0;font-size:15px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.tl-axis,.tl-row{grid-template-columns:96px minmax(0,1fr);gap:8px}.tl-name span{display:none}.bar{font-size:0}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute);font-weight:600;flex:none}}
+</style>
+
+<header class="band strip"><div class="wrap">
+  <h1>Kísérletek: energiatudatos LLM-elhelyezés</h1>
+  <p class="lede">Rögzített modellnél az egyszerű Aktív-GPU-először szabály 6–33 %-kal takarékosabb a DQN-nél, és a hibrid akció sem segített. A mostani futások azt mérik, ad-e előnyt a DQN-nek a modellválasztás (minőség is számít), és javítanak-e rajta a Rainbow-elemek és a heurisztikából való előtanítás.</p>
+  <div class="meta">„Let Sleeping GPUs Lie” poszter, BME-TMIT · állapot: 2026-12-02 15:10 · forrás: <code style="background:rgba(255,255,255,.15);color:#fff">README_kiserletek.md</code></div>
+  <div class="warn">A kódváltozások <b>nincsenek commitolva</b>. A munkapéldány a laptopon van (<code style="background:rgba(255,255,255,.15);color:#fff">~/optimus23579</code>), és rsync-kel került fel mindkét szerverre.</div>
+</div></header>
+
+<section class="band" style="border-top:0"><div class="wrap">
+  <h2>Ma futó jobok</h2>
+  <div class="tl" id="tl"></div>
+  <div class="legend"><span><i style="background:var(--done)"></i>kész</span><span><i style="background:var(--run)"></i>fut (becsült vég)</span><span><i style="background:var(--plan)"></i>vár, becsült ablak</span><span><i style="background:var(--co)"></i>most (15:10)</span></div>
+  <p style="font-size:14px;color:var(--mute);margin-top:10px">A korábbi <b>257 load-sweep</b> (ie350) is kész; az eredménye helyben a <code>benchmarks/remote/load-sweep</code> könyvtárban van. A becsült végek a <code>sweep_eta.py</code> kimenetéből származnak.</p>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Eddig: a heurisztika nyer, a tanulás a szűk keresztmetszet</h2>
+  <p>Szimulátor: C++20 + LibTorch, folytonos kötegelés, szemi-MDP jutalom.</p>
+  <ul>
+    <li><b>Flotta:</b> 2 kicsi, 2 közepes és 1 nagy GPU, valós Ollama-mérésekből kalibrálva.</li>
+    <li><b>Érkezés:</b> Poisson (λ kérés/s) vagy hirtelen terhelési csúcsokkal (MMPP-2).</li>
+    <li><b>Határidő:</b> D = 3 s.</li>
+    <li><b>Jutalom:</b> w<sub>e</sub> = 3600 1/Wh, w<sub>T</sub> = 0,05 1/s, w<sub>q</sub> = 0,3; minőségküszöb q̲ = 0,6, alatta ρ = 50.</li>
+  </ul>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Kérdés</th><th>Eredmény</th></tr></thead>
+    <tbody id="findings"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>A kódon: modellválasztás, öt DQN-változat, ETA</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Terület</th><th>Változás</th><th>Hol</th></tr></thead>
+    <tbody id="changes"></tbody>
+  </table></div>
+  <div class="zone">
+    <b>Modellválasztás (<code>joint_routing</code>).</b>
+    <ul style="margin:6px 0 0">
+      <li>Három modell: SmallLM (llama3.2:1b, képesség 0,35), MediumLM (3b, 0,65), LargeLM (8b, 0,95).</li>
+      <li>A DQN 21 akcióból választ: 3 modell × 6 GPU-csoport, plusz modellenként egy AGF-akció.</li>
+      <li>Új heurisztikák:
+        <ul>
+          <li><code>small_agf</code>, <code>medium_agf</code>, <code>large_agf</code>: mindig az adott modell, AGF-elhelyezéssel;</li>
+          <li><code>quality_agf</code>: a legkisebb modell, amelynek minősége ≥ q̲, AGF-elhelyezéssel;</li>
+          <li><code>quality_earliest</code>: ugyanez a modellszabály, legkorábbi befejezés szerint.</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+  <h3>DQN-bővítések (a maszkolt Double DQN-re építve)</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Kapcsoló</th><th>Mit csinál</th></tr></thead>
+    <tbody id="ext"></tbody>
+  </table></div>
+  <h3>Ellenőrzés</h3>
+  <ul>
+    <li>94 egységteszt, mind átmegy.</li>
+    <li>A régi, egymodelles eredmények bitre azonosak a változtatás előttivel.</li>
+    <li>Ugyanaz a futás az ie350-en és az ethnode-on bitre azonos, a DQN tanítását is beleértve, ezért a két gép eredményei keverhetők.</li>
+    <li>A macOS-es laptop eredményei nem keverhetők a szerverekével: eltér a véletlenszám-eloszlások implementációja.</li>
+  </ul>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Hol mi fut</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Gép</th><th>Elérés</th><th>Kód</th><th>Erőforrás</th><th>SLURM</th></tr></thead>
+    <tbody id="hosts"></tbody>
+  </table></div>
+  <p style="font-size:15px"><b>Buildek:</b></p>
+  <ul style="font-size:15px">
+    <li><b>ie350:</b> <code>build-cpu</code> (eredeti), <code>build-hybrid</code> (+ hibrid akció), <code>build-joint</code> (+ modellválasztás).</li>
+    <li><b>ethnode:</b> <code>build-joint</code> (modellválasztás + <code>--min-quality</code>), <code>build-ext</code> (+ DQN-bővítések). Fordítás: <code>~/.local/bin/cmake</code>, <code>g++-11</code>.</li>
+  </ul>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Job</th><th>Gép</th><th>Kimenet (benchmarks/…)</th><th>Beállítás</th><th>Feladat</th><th>Állapot</th></tr></thead>
+    <tbody id="jobs"></tbody>
+  </table></div>
+  <p style="font-size:15px">Közös beállítás minden feladatban:</p>
+  <ul style="font-size:15px">
+    <li>tanítási seedek: 42, 43, 44;</li>
+    <li>5 kiértékelő folyam, egyenként 10 s (a csúcsterheléses sweepben 60 s);</li>
+    <li>150 epizód, ha λ ≤ 50, egyébként 50;</li>
+    <li>kb. 130 MB memória feladatonként, 320 MB-ot kérünk.</li>
+  </ul>
+  <h3>Állapot és ETA (a szerveren, a kód könyvtárában)</h3>
+<pre><code>python3 tools/slurm/sweep_eta.py benchmarks/&lt;név&gt;              # egyszeri becslés
+python3 tools/slurm/sweep_eta.py benchmarks/&lt;név&gt; --watch 300  # 5 percenként frissül
+squeue -u $USER                                                # SLURM-állapot
+tail -f logs/&lt;név&gt;_&lt;jobid&gt;_&lt;feladat&gt;.out                       # egy feladat PROGRESS sorai</code></pre>
+  <p style="font-size:15px">Az ETA a futó feladatok saját becslését használja. A várakozó feladatokhoz egy kalibrált lépésköltséget vesz (c = a + b·λ, DQN-változatonként külön szorzóval), és ütemezi őket a szabad magokra. A becsült befejezés a <code>benchmarks/&lt;név&gt;/eta.txt</code> fájlba is kiíródik.</p>
+  <h3>Új sweep beküldése</h3>
+<pre><code>CONFIG=joint_routing BIN=./build-ext/llm_benchmark EXTRA_ARGS=--hybrid-actions \
+VARIANTS="--min-quality 0.6;--min-quality 0.8" STREAM_S=10 MAX_PARALLEL=8 JOB_NAME=valami \
+tools/slurm/submit_load_sweep.sh benchmarks/valami 500 300 100</code></pre>
+  <ul style="font-size:15px">
+    <li><code>VARIANTS</code>: pontosvesszővel elválasztott kapcsolókészletek. Minden változat saját könyvtárba kerül, például <code>r300_min_quality_0.8</code>.</li>
+    <li><code>EXTRA_ARGS</code>: minden feladatra vonatkozó kapcsolók.</li>
+    <li>A tanítási seedek a szkriptben rögzítettek.</li>
+  </ul>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Mit várunk az egyes sweepektől</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Sweep</th><th>Hipotézis / várható eredmény</th><th>Mire kell a poszteren</th></tr></thead>
+    <tbody id="expect"></tbody>
+  </table></div>
+  <p style="font-size:15px">A <code>joint-sweep</code> első, túlterhelt pontjai (λ = 700/1000) már megvannak:</p>
+  <ul style="font-size:15px">
+    <li>minden stratégia túllépi a határidőt;</li>
+    <li>a DQN főleg a kis modellt választja: 1,1 mWh/kérés, de a válaszok 38–40 %-a a minőségküszöb alatt marad;</li>
+    <li>ez még nem jó kompromisszum.</li>
+  </ul>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Feldolgozás</h2>
+  <h3>1. Letöltés a laptopra</h3>
+<pre><code>cd ~/optimus23579
+rsync -az ie350:lbence/optimus23579/benchmarks/joint-sweep/  benchmarks/remote/joint-sweep/
+rsync -az ethnode:optimus23579/benchmarks/quality-sweep/           benchmarks/remote/quality-sweep/
+rsync -az ethnode:optimus23579/benchmarks/bursty-sweep/            benchmarks/remote/bursty-sweep/
+rsync -az ethnode:optimus23579/benchmarks/dqn-variants/            benchmarks/remote/dqn-variants/</code></pre>
+  <h3>2. Összesítés</h3>
+<pre><code>python3 tools/analysis/summarize_sweep.py benchmarks/remote/&lt;név&gt; --csv &lt;név&gt;.csv</code></pre>
+  <ul>
+    <li><b>Egy sor:</b> (λ, változat, stratégia).</li>
+    <li><b>Oszlopok:</b>
+      <ul>
+        <li>energia mWh/kérésben, a DQN-nél a 3 seed átlaga és min–max sávja;</li>
+        <li>átlagos minőség és a q̲ alatti válaszok aránya (%);</li>
+        <li>átlagos és p95 válaszidő (s);</li>
+        <li>határidő-túllépés (%);</li>
+        <li>modellarány kicsi/közepes/nagy.</li>
+      </ul>
+    </li>
+    <li><b>Átlagolás:</b> a heurisztikák egy fájlból jönnek, mert nem függenek a DQN seedjétől.</li>
+    <li><b>Ellenőrzés:</b> a <code>load-sweep</code>-en ugyanazt adja, mint a poszter (λ = 100: AGF 1,12, DQN 1,49 mWh/kérés).</li>
+  </ul>
+  <h3>3. Poszterábrák (<code>~/Downloads/llm_poster</code>, XeLaTeX + pgfplots)</h3>
+  <ul>
+    <li><code>figures/energy_vs_load.csv</code>: oszlopok <code>rate</code>, a stratégiák, <code>dqn_min</code>, <code>dqn_max</code>, mWh-ban.</li>
+    <li><code>figures/miss_vs_load.csv</code>: határidő-túllépés %-ban.</li>
+  </ul>
+  <div class="zone"><b>A poszter szabályai:</b>
+    <ul style="margin:6px 0 0">
+      <li>csak görbe, oszlopdiagram nem;</li>
+      <li>mértékegység W, Wh vagy mWh, J soha;</li>
+      <li>csak a végső módszer szerepel, régi DQN-változat nem;</li>
+      <li>az elnevezés „határidő-túllépés”;</li>
+      <li>minden szimbólum definiálva van.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Kérdések, amelyekre választ keresünk</h2>
+  <div class="qs" id="qs"></div>
+  <p style="font-size:15px;margin-top:16px">További lehetséges sweepek:</p>
+  <ul style="font-size:15px">
+    <li>határidő-sweep (D = 0,5…5 s);</li>
+    <li>az ébredési költség érzékenysége (×0,5 / ×2), mert ez becsült érték;</li>
+    <li>10 seedes megerősítés a kiválasztott pontokon.</li>
+  </ul>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Buktatók</h2>
+  <ul id="pitfalls"></ul>
+</div></section>
+
+<script>
+{
+const esc=s=>String(s);
+const findings=[
+ ["Miért 0 a határidő-túllépés?","p95 ≤ 0,5 s ≪ 3 s. Kis terhelésen a határidő nem éles korlát, ezért kellett stresszteszt."],
+ ["A flotta kapacitása","≈ 500 kérés/s. Fölötte minden stratégia túllépi a határidőt: 600-nál kb. 40 %, 1000-nél kb. 80 %, 2000-nél kb. 90 %."],
+ ["Mi volt a baj a DQN-nel?","A maszk nem nézte a szabad KV-helyet. Javítás: határidő- és KV-kapacitás-maszk, időalapú diszkont (β = 0,641 1/s)."],
+ ["Energia, λ = 12,5 / 50 / 100 / 300","AGF: 6,42 / 1,96 / 1,12 / 0,88 mWh/kérés. DQN: 6,83 / 2,54 / 1,49 / 1,01. A heurisztika 6–33 %-kal jobb."],
+ ["λ ≥ 400","Minden stratégia ≈ 1,0 mWh/kérésnél van. Ez fizikai alsó határ, nem hiba: a flotta végig telített."],
+ ["Legkevésbé terhelt GPU","400-nál 13 %, 500-nál 28 % határidő-túllépés; a többi stratégia ≈ 0 %."],
+ ["Hibrid DQN (7. akció = AGF)","Nem jobb az AGF-nél, legjobb esetben eléri. A szűk keresztmetszet a tanulás, nem az akciótér."],
+ ["Latency-kompromisszum","Az AGF ≈ +50 ms átlagos válaszidőért ≈ 40 %-kal kevesebb energiát fogyaszt, mint a „legkorábbi befejezés”."],
+ ["A jutalom súlyai","Energiadominánsak: a latency-tag kb. 200-szor kisebb az energiatagnál."],
+ ["Minőség","Rögzített modellnél minden stratégiánál ≈ 0,66, tehát nem mérik. Ezért kell a modellválasztás."]];
+document.getElementById('findings').innerHTML=findings.map(([q,a])=>`<tr><td data-l="Kérdés"><b>${q}</b></td><td data-l="">${a}</td></tr>`).join('');
+
+const changes=[
+ ["Terhelési csúcsok","MMPP-2 (<code>BurstProfile</code>), az átlagos λ-t megtartja; <code>--bursts P F S</code>","<code>domain.*</code>, <code>benchmark_main.cpp</code>"],
+ ["DQN-maszk","Szabad KV-hely is kell (<code>--mask-free-slot</code>)","<code>learning.cpp</code>"],
+ ["Hibrid akció","Az AGF mint külön akció (<code>--hybrid-actions</code>)","<code>learning.cpp</code>, <code>allocators.cpp</code>"],
+ ["Modellválasztás","<code>joint_routing</code> konfiguráció (lásd alább)","<code>learning.cpp</code>, <code>benchmark_main.cpp</code>"],
+ ["Modellváltás","A latency-becslő megvárja, amíg a GPU másik modellje kiürül","<code>predict_fixed_model_latency</code>"],
+ ["Új metrikák","Minőség, a küszöb alatti válaszok aránya, modellarány","JSON: <code>quality_violation_rate</code>, <code>model_share</code>"],
+ ["Minőségküszöb","<code>--min-quality Q</code>","<code>benchmark_main.cpp</code>"],
+ ["DQN-bővítések","<code>--dueling</code>, <code>--n-step N</code>, <code>--per</code>, <code>--quantiles N</code>, <code>--teacher-episodes K [--cql-alpha A]</code>","<code>learning.cpp</code>"],
+ ["ETA","<code>PROGRESS</code> sorok a kimenetben; <code>tools/slurm/sweep_eta.py</code>","<code>tools/slurm/</code>"],
+ ["SLURM","Gépfüggetlen beküldés; <code>VARIANTS</code>, <code>STREAM_S</code>, <code>MAX_PARALLEL</code>","<code>tools/slurm/</code>"],
+ ["Feldolgozás","Összesítő minden sweep-típushoz","<code>tools/analysis/summarize_sweep.py</code>"]];
+document.getElementById('changes').innerHTML=changes.map(r=>`<tr><td data-l="Terület"><b>${r[0]}</b></td><td data-l="Változás">${r[1]}</td><td data-l="Hol">${r[2]}</td></tr>`).join('');
+
+const ext=[
+ ["<code>--dueling</code>","Külön tanulja az állapot értékét, V(s)-t, és az akciók közti különbséget, A(s,a)-t."],
+ ["<code>--n-step N</code>","N lépéses szemi-MDP hozam: Σ<sub>j</sub> (Π<sub>i&lt;j</sub> γ<sub>i</sub>) r<sub>j</sub>."],
+ ["<code>--per</code>","Prioritásos visszajátszás (α = 0,6, β 0,4 → 1)."],
+ ["<code>--quantiles N</code>","QR-DQN: a hozam N kvantilisét tanulja, kvantilis Huber-veszteséggel."],
+ ["<code>--teacher-episodes K</code>","Az első K epizódban a <code>quality_agf</code> dönt (egymodelles módban az AGF), a DQN ebből tanul CQL-taggal. Utána online finomhangolás ε = 0,05-ről."]];
+document.getElementById('ext').innerHTML=ext.map(r=>`<tr><td class="n">${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+
+const hosts=[
+ ["ie350-gpu","<code>ssh ie350</code>","<code>~/lbence/optimus23579</code>","8 CPU, 30 GB","<code>gpu</code> partíció, hallgatói fiók/QOS (a szkript magától beállítja)"],
+ ["ethnode","<code>ssh ethnode</code>","<code>~/optimus23579</code>","16 szál = 8 mag, 46 GB","<code>debug</code> partíció, legfeljebb 6 óra"]];
+document.getElementById('hosts').innerHTML=hosts.map(r=>`<tr><td data-l="Gép"><b>${r[0]}</b></td><td data-l="Elérés">${r[1]}</td><td data-l="Kód">${r[2]}</td><td data-l="Erőforrás">${r[3]}</td><td data-l="SLURM">${r[4]}</td></tr>`).join('');
+
+const jobs=[
+ ["257","ie350","load-sweep","egymodelles, λ = 12,5…2000","45","kész → <code>benchmarks/remote/load-sweep</code>"],
+ ["266","ie350","hybrid-sweep","+ <code>--hybrid-actions</code>","45","kész → <code>benchmarks/remote/hybrid-sweep</code>"],
+ ["349","ie350","joint-sweep","<code>joint_routing</code>, q̲ = 0,6, λ = 12,5…1000","30","fut, ≈ 15:30"],
+ ["58","ethnode","quality-sweep","<code>joint_routing</code>, q̲ = 0,5…0,9, λ = 50/100/300/500","60","fut, ≈ 15:25"],
+ ["63","ethnode","bursty-sweep","egymodelles, terhelési csúcsok (8λ az idő 10 %-ában, 2 s-ig), 60 s-os folyamok, λ = 12,5…300","18","fut, ≈ 15:15"],
+ ["88","ethnode","dqn-variants","<code>joint_routing</code>, 5 DQN-változat × λ = 50/100/300/500: alap · Dueling · Rainbow-lite (Dueling + 3 lépés + PER) · QR (32 kvantilis) · tanár + CQL (15 epizód)","60","vár, ≈ 16:30–16:40"]];
+document.getElementById('jobs').innerHTML=jobs.map(r=>`<tr><td data-l="Job" class="n"><b>${r[0]}</b></td><td data-l="Gép">${r[1]}</td><td data-l="Kimenet"><code>${r[2]}</code></td><td data-l="Beállítás">${r[3]}</td><td data-l="Feladat" class="n">${r[4]}</td><td data-l="Állapot">${r[5]}</td></tr>`).join('');
+
+const expect=[
+ ["bursty-sweep","A Legkevésbé terhelt a csúcsok alatt is túllépi a határidőt (laptopon 12–35 % volt); a többi ≈ 0 %. Az energiasorrend nem változik.","A táblázat „Csúcsokkal” oszlopa és a csúcsterheléses görbe."],
+ ["joint-sweep","Háromirányú kompromisszum. small_agf: a legolcsóbb, de ≈ 42 % a küszöb alatt. large_agf: a legjobb minőség, de hamar túlterhel (λ = 700-nál a p95 137 s). medium_agf: kevés modellváltás, jó egyensúly. A DQN kis terhelésen versenyképes lehet.","Energia–minőség–latency görbék a terhelés függvényében."],
+ ["quality-sweep","A q̲ növelésével nő az energia; a quality_agf egyre többször választ közepes vagy nagy modellt. Kérdés, van-e q̲, ahol a DQN jobb.","Energia–minőség Pareto-görbe stratégiánként."],
+ ["dqn-variants","Az n-lépés, a PER és a tanár csökkenti a seedek közti szórást, és közelít a heurisztikához vagy meghaladja. A QR-DQN a p95-ön segíthet.","Melyik DQN kerüljön a poszterre (csak a végső módszer)."]];
+document.getElementById('expect').innerHTML=expect.map(r=>`<tr><td data-l="Sweep"><code>${r[0]}</code></td><td data-l="Várható">${r[1]}</td><td data-l="Poszter">${r[2]}</td></tr>`).join('');
+
+const qs=[
+ ["1. Megveri-e valamelyik DQN a heurisztikákat?","Ha igen, milyen terhelésen és minőségküszöbnél? Rögzített modellnél eddig nem: az AGF 6–33 %-kal jobb."],
+ ["2. Mi korlátozza a DQN-t?","A tanulás (zaj, késleltetett ébredési költség, nagy seed-szórás) vagy az akciótér? A hibrid kísérlet szerint a tanulás; a dqn-variants ezt célzottan teszteli."],
+ ["3. Milyen az energia–minőség–latency kompromisszum?","Ha a modell is választható: melyik stratégia van a Pareto-fronton λ és q̲ függvényében, és mennyibe kerül a modellváltás?"],
+ ["4. Robusztus-e a sorrend terhelési csúcsok mellett?","Teljesül-e a határidő a csúcsok alatt, és megmarad-e az energiasorrend?"],
+ ["5. Mennyibe kerül a minőség?","Hány mWh/kérés egy 0,1-es minőségküszöb-emelés?"],
+ ["6. Elég-e a 3 seed?","A DQN futásonkénti szórása nagy. Ha a különbségek a szóráson belül vannak, 10 seeddel újra kell futtatni."]];
+document.getElementById('qs').innerHTML=qs.map(([t,p])=>`<div class="q"><b>${t}</b><p>${p}</p></div>`).join('');
+
+const pit=[
+ "<b>macOS és Linux eredmény nem keverhető</b> egy ábrán: más a véletlenszám-implementáció. Az ie350 és az ethnode viszont bitre azonos.",
+ "<b>Memóriakérés:</b> az ie350-en egy másik felhasználó 28 GB-ot foglalhat. A 3 GB-os kérésünk emiatt nem indult el, ezért lett 320 MB (a tényleges használat ≈ 130 MB).",
+ "<b>ethnode:</b> egy feladat = egy fizikai mag (2 szál), egyszerre legfeljebb 8 feladat fut. A gépen blokklánc-szolgáltatások is futnak (lighthouse, reth, clickhouse). Egy job legfeljebb 6 óra lehet.",
+ "<b>zsh:</b> helyi tesztnél a <code>$V</code> változóban lévő kapcsolók nem bomlanak szét, <code>${=V}</code> kell. A SLURM-szkriptek bash-ben futnak, ott ez nem gond.",
+ "<b>rsync:</b> zárd ki a <code>.venv</code>, <code>build*</code>, <code>benchmarks</code>, <code>.conda</code> és <code>logs</code> könyvtárat. A laptop macOS-es <code>.venv</code>-je egyszer véletlenül felment, és törölni kellett.",
+ "<b>Jutalomsúlyok:</b> az <code>energy</code> profilban a latency gyakorlatilag nem számít, csak a határidő-maszkon keresztül. A kompromisszum-elemzéshez Pareto-front vagy korlátos optimalizálás kell."];
+document.getElementById('pitfalls').innerHTML=pit.map(x=>`<li>${x}</li>`).join('');
+
+// timeline 11:00–17:00
+const T0=11,T1=17,pct=h=>((h-T0)/(T1-T0)*100).toFixed(2);
+const hm=s=>{const [a,b]=s.split(':').map(Number);return a+b/60};
+const lanes=[
+ ["ie350-gpu",[["266","hybrid-sweep","45 feladat","11:26","13:19","done"],["349","joint-sweep","modellválasztás, 30 feladat","14:14","15:30","run"]]],
+ ["ethnode",[["58","quality-sweep","minőségküszöb, 60 feladat","14:36","15:25","run"],["63","bursty-sweep","terhelési csúcsok, 18 feladat","14:36","15:15","run"],["88","dqn-variants","5 DQN-változat, 60 feladat","15:25","16:35","plan"]]]];
+const now=hm("15:10");
+let h=`<div class="tl-axis"><div></div><div class="ticks">${[11,12,13,14,15,16,17].map(t=>`<span style="left:${pct(t)}%">${t}:00</span>`).join('')}</div></div>`;
+for(const [host,rows] of lanes){
+ h+=`<div class="tl-host">${host}</div>`;
+ for(const [id,name,sub,a,b,cls] of rows){
+  const s=hm(a),e=hm(b);
+  h+=`<div class="tl-row"><div class="tl-name"><b>${id} · ${name}</b><span>${sub}</span></div><div class="track"><div class="bar ${cls}" style="left:${pct(s)}%;width:${(pct(e)-pct(s)).toFixed(2)}%">${a}–${cls==='done'?'':'≈'}${b}</div><div class="now" style="left:${pct(now)}%"></div></div></div>`;
+ }
+}
+document.getElementById('tl').innerHTML=h;
+}
+</script>
