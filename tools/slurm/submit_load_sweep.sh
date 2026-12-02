@@ -39,8 +39,11 @@ fi
 ARRAY="0-$((N - 1))"
 [ "${MAX_PARALLEL}" -gt 0 ] && ARRAY="${ARRAY}%${MAX_PARALLEL}"
 # shellcheck disable=SC2086  # SITE_ARGS is a list of flags
+# EXTRA_ARGS travels through the environment (--export=ALL): sbatch splits the
+# --export list at commas, which would cut e.g. --rate-schedule 25:20,100:10.
+export EXTRA_ARGS="${EXTRA_ARGS:-}" STREAM_S="${STREAM_S:-10}"
 JOB=$(sbatch --parsable ${SITE_ARGS} --job-name="${NAME}" --array="${ARRAY}" \
-  --export=ALL,TASKS="${OUT}/tasks.txt",OUT="${OUT}",BIN="${BIN}",CONFIG="${CONFIG}",EXTRA_ARGS="${EXTRA_ARGS:-}",STREAM_S="${STREAM_S:-10}" \
+  --export=ALL,TASKS="${OUT}/tasks.txt",OUT="${OUT}",BIN="${BIN}",CONFIG="${CONFIG}" \
   tools/slurm/load_sweep.sbatch)
 printf '{"job_id": "%s", "job_name": "%s", "config": "%s", "tasks": "%s", "max_parallel": %d, "stream_s": %s, "host": "%s", "submitted": "%s"}\n' \
   "${JOB}" "${NAME}" "${CONFIG}" "${OUT}/tasks.txt" "${MAX_PARALLEL}" "${STREAM_S:-10}" "$(hostname)" "$(date -Iseconds)" > "${OUT}/job.json"
