@@ -1241,7 +1241,8 @@ std::optional<AllocationDecision> MetaSwitchAllocator::allocate(
             for (const auto& kv : env_state->gpus) awake += kv.second.power_state != "sleep";
             awake /= env_state->gpus.size();
         }
-        const int state = state_index(rate_short, rate_long, awake);
+        const double scale = workload().fleet_scale;
+        const int state = state_index(rate_short / scale, rate_long / scale, awake);
         close_segment(current_time, state, false);
         std::uniform_real_distribution<double> uni(0.0, 1.0);
         int arm;

@@ -456,7 +456,7 @@ bool BurstDetector::spreading(double t) {
     const auto recent = std::count_if(arrivals_.begin(), arrivals_.end(), [&](double a) { return a >= t - short_s; });
     const double short_rate = recent / short_s;
     const double long_rate = arrivals_.size() / std::clamp(t, short_s, long_s);
-    if (t >= short_s && short_rate >= min_rate && short_rate > ratio * long_rate) spread_until_ = t + hold_s;
+    if (t >= short_s && short_rate >= min_rate * workload().fleet_scale && short_rate > ratio * long_rate) spread_until_ = t + hold_s;
     return t < spread_until_;
 }
 

@@ -138,6 +138,10 @@ struct RateSchedule {
 // PromptGenerator follows it and mean_interarrival is ignored.
 struct WorkloadOptions {
     std::optional<RateSchedule> schedule;
+    // Fleet and load are scaled together by this factor (--fleet-scale). Rate
+    // thresholds that were set for the five-GPU fleet (meta-controller state
+    // bins, burst detector floor) compare rate / fleet_scale.
+    double fleet_scale = 1.0;
 };
 WorkloadOptions& workload();
 

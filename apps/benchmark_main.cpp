@@ -610,6 +610,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
                 result["rate_schedule"].push_back({{"rate", phase.first}, {"seconds", phase.second}});
             result["rate_schedule_mean"] = schedule->mean_rate();
         }
+        result["fleet_scale"] = workload().fleet_scale;
+        result["fleet"] = {{"small", cfg.n_small}, {"medium", cfg.n_medium}, {"large", cfg.n_large}};
         result["exploration"] = {{"explore_agf", cfg.explore_agf},
                                  {"epsilon_min", cfg.epsilon_min.value_or(0.01)}};
         result["evaluation_seed"] = first_evaluation_seed;
@@ -727,6 +729,7 @@ int main(int argc, char** argv) {
     std::optional<double> interarrival_override, target_override;
     std::optional<BurstProfile> burst_override;
     std::optional<int> prompts_override, episodes_override;
+    int fleet_scale = 1;
     std::optional<double> beta_d_override, min_quality_override;
     bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
     std::optional<double> explore_agf, epsilon_min, miss_penalty_mwh, quality_penalty_mwh;
@@ -757,7 +760,7 @@ int main(int argc, char** argv) {
                     "  Reward credit:       [--decision-credit] [--request-energy]\n"
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
                     "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
-                    "                       [--rate-schedule RATE:SECONDS,...]\n"
+                    "                       [--rate-schedule RATE:SECONDS,...] [--fleet-scale K]\n"
                     "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S] [--meta-forecast S]\n"
                     "                        [--forecast-noise SIGMA] [--forecast-shift S]]\n"
                     "  Checkpoints:         [--select-every K [--validation-streams N]]\n");
@@ -796,6 +799,13 @@ int main(int argc, char** argv) {
                 return 1;
             }
             (s == "--miss-penalty-mwh" ? miss_penalty_mwh : quality_penalty_mwh) = value;
+        } else if (s == "--fleet-scale" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), fleet_scale);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || fleet_scale < 1) {
+                std::fprintf(stderr, "--fleet-scale requires a positive integer\n");
+                return 1;
+            }
         } else if (s == "--rate-schedule" && i + 1 < argc) {
             try { workload().schedule = RateSchedule::parse(argv[++i]); }
             catch (const std::exception& error) {
@@ -1024,6 +1034,19 @@ int main(int argc, char** argv) {
         if (select_every && (dqn_ext.dueling || dqn_ext.quantiles > 0)) {
             std::fprintf(stderr, "--select-every cannot checkpoint dueling/quantile networks\n");
             return 1;
+        }
+        // --fleet-scale K: K times as many GPUs of every tier and K times the
+        // load (rates, schedule, and requests per sample), so that the load per
+        // GPU and the sample duration stay the same.
+        if (fleet_scale > 1) {
+            cfg.n_small *= fleet_scale;
+            cfg.n_medium *= fleet_scale;
+            cfg.n_large *= fleet_scale;
+            cfg.n_prompts *= fleet_scale;
+            cfg.mean_interarrival /= fleet_scale;
+            if (auto& schedule = workload().schedule)
+                for (auto& phase : schedule->phases) phase.first *= fleet_scale;
+            workload().fleet_scale = fleet_scale;
         }
         std::filesystem::create_directories(outdir);
         run_benchmark(config_name, cfg, outdir, routing_name, evaluation_streams, training_seed, record_trace);
