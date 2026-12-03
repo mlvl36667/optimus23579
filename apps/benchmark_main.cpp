@@ -391,6 +391,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
         const int k = meta_learner->n_arms();
         std::vector<int> best_map;
         double best_lead = 0.0, best_score = -std::numeric_limits<double>::infinity();
+        std::string switch_search = "coordinate_descent";
         for (double lead : {0.0, 5.0, 10.0}) {
             auto score_of = [&](const std::vector<int>& map) {
                 ScheduledSwitchAllocator candidate(meta_arms, map, lead);
@@ -398,11 +399,22 @@ std::string run_benchmark(const std::string& name, Config cfg,
             };
             std::vector<int> map(n_phases, 0);
             double score = -std::numeric_limits<double>::infinity();
-            for (int a = 0; a < k; ++a) {
+            if (std::pow(k, n_phases) <= 32.0) {
+                // Few maps: try them all.
+                std::vector<int> trial(n_phases, 0);
+                while (true) {
+                    if (const double v = score_of(trial); v > score) score = v, map = trial;
+                    size_t p = 0;
+                    while (p < n_phases && ++trial[p] == k) trial[p++] = 0;
+                    if (p == n_phases) break;
+                }
+                switch_search = "exhaustive";
+            }
+            for (int a = 0; a < k && switch_search != "exhaustive"; ++a) {
                 std::vector<int> uniform(n_phases, a);
                 if (const double v = score_of(uniform); v > score) score = v, map = uniform;
             }
-            for (int pass = 0; pass < 2; ++pass) {
+            for (int pass = 0; pass < 2 && switch_search != "exhaustive"; ++pass) {
                 bool improved = false;
                 for (size_t p = 0; p < n_phases; ++p) {
                     for (int a = 0; a < k; ++a) {
@@ -418,6 +430,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
             if (score > best_score) best_score = score, best_map = map, best_lead = lead;
         }
         switch_oracle = {{"lead_s", best_lead}, {"validation_mean_reward", best_score},
+                         {"search", switch_search}, {"validation_streams", cfg.validation_streams},
                          {"phase_arm", json::array()}};
         for (int a : best_map) switch_oracle["phase_arm"].push_back(meta_learner->arm_names()[a]);
         learners.emplace_back("switch_oracle",
@@ -624,6 +637,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
             }
             result["meta"]["policy"] = policy;
             result["meta"]["forecast_s"] = o.forecast_s;
+            result["meta"]["forecast_shift_s"] = o.forecast_shift_s;
+            result["meta"]["forecast_noise"] = o.forecast_noise;
             if (!switch_oracle.is_null()) result["switch_oracle"] = switch_oracle;
         }
         if (cfg.select_every > 0)
@@ -743,7 +758,8 @@ int main(int argc, char** argv) {
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
                     "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
                     "                       [--rate-schedule RATE:SECONDS,...]\n"
-                    "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S] [--meta-forecast S]]\n"
+                    "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S] [--meta-forecast S]\n"
+                    "                        [--forecast-noise SIGMA] [--forecast-shift S]]\n"
                     "  Checkpoints:         [--select-every K [--validation-streams N]]\n");
     };
 
@@ -804,6 +820,19 @@ int main(int argc, char** argv) {
                 return 1;
             }
             (s == "--meta-period" ? meta_options.period_s : meta_options.beta) = value;
+        } else if (s == "--forecast-noise" && i + 1 < argc) {
+            if (!parse_positive(argv[++i], meta_options.forecast_noise)) {
+                std::fprintf(stderr, "--forecast-noise requires a positive sigma\n");
+                return 1;
+            }
+        } else if (s == "--forecast-shift" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            char* end = nullptr;
+            meta_options.forecast_shift_s = std::strtod(value.c_str(), &end);
+            if (value.empty() || end != value.c_str() + value.size() || !std::isfinite(meta_options.forecast_shift_s)) {
+                std::fprintf(stderr, "--forecast-shift requires a number of seconds\n");
+                return 1;
+            }
         } else if (s == "--meta-forecast" && i + 1 < argc) {
             if (!parse_positive(argv[++i], meta_options.forecast_s)) {
                 std::fprintf(stderr, "--meta-forecast requires a positive number of seconds\n");
@@ -981,6 +1010,11 @@ int main(int argc, char** argv) {
         // Exploration reaches its floor after 70% of the meta episodes.
         cfg.meta_options.epsilon_decay = std::pow(cfg.meta_options.epsilon_min / cfg.meta_options.epsilon,
                                                   1.0 / (0.7 * cfg.meta_episodes));
+        if ((meta_options.forecast_noise > 0.0 || meta_options.forecast_shift_s != 0.0) &&
+            meta_options.forecast_s <= 0.0) {
+            std::fprintf(stderr, "--forecast-noise/--forecast-shift need --meta-forecast\n");
+            return 1;
+        }
         if (select_every) cfg.select_every = *select_every;
         if (validation_streams) cfg.validation_streams = *validation_streams;
         if ((meta || select_every) && (routing_name == "legacy" || cfg.engine != "batched")) {

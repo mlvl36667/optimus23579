@@ -1426,3 +1426,41 @@ TEST(scheduled_switch_follows_the_cycle_time_of_each_prompt) {
     try { ScheduledSwitchAllocator bad(arms, {0, 2}, 0.0); } catch (const std::invalid_argument&) { rejected = true; }
     CHECK(rejected);
 }
+
+TEST(meta_forecast_error_changes_only_the_forecast_state) {
+    workload().schedule = RateSchedule::parse("20:50,200:10");
+    PromptGenerator gen(0.5, 0.2, 1.0, 256, 9);
+    const auto prompts = gen.generate(1200);
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    auto arms = [] {
+        std::vector<std::unique_ptr<Allocator>> a;
+        a.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        a.push_back(std::make_unique<EarliestCompletionAllocator>());
+        return a;
+    };
+    auto visited_states = [&](MetaSwitchOptions options) {
+        options.forecast_s = 10.0;
+        MetaSwitchAllocator meta(arms, options, 4);
+        meta.reset_for_episode();
+        BatchedSimulator sim(create_gpu_pool(2, 2, 1), pool);
+        sim.run(meta, prompts, true);
+        meta.end_episode();
+        std::vector<uint64_t> per_state(MetaSwitchAllocator::kStates, 0);
+        const auto table = meta.table();
+        for (int s = 0; s < MetaSwitchAllocator::kStates; ++s)
+            per_state[s] = table.visits[2 * s] + table.visits[2 * s + 1];
+        return per_state;
+    };
+    const auto exact = visited_states({});
+    MetaSwitchOptions shifted;
+    shifted.forecast_shift_s = -15.0;
+    MetaSwitchOptions noisy;
+    noisy.forecast_noise = 0.5;
+    const auto a = visited_states(shifted), b = visited_states(noisy);
+    workload().schedule.reset();
+    uint64_t n_exact = 0, n_a = 0, n_b = 0;
+    for (int s = 0; s < MetaSwitchAllocator::kStates; ++s) n_exact += exact[s], n_a += a[s], n_b += b[s];
+    CHECK(n_exact > 0 && n_a > 0 && n_b > 0);
+    CHECK(a != exact);
+    CHECK(b != exact);
+}

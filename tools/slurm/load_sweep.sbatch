@@ -31,7 +31,8 @@ print(repr(1.0 / r), max(150, int(round(s * r))), 150 if r <= 50 else 50)
 PY
 )
 DIR="${OUT}/r${RATE}"
-[ -n "${TASK_ARGS:-}" ] && DIR="${DIR}_$(echo "${TASK_ARGS}" | tr -s -c 'A-Za-z0-9.' '_' | sed 's/^_*//; s/_*$//')"
+# Negative numbers become m<value> so that e.g. a shift of -5 and +5 get different directories.
+[ -n "${TASK_ARGS:-}" ] && DIR="${DIR}_$(echo "${TASK_ARGS}" | sed 's/ -\([0-9]\)/ m\1/g' | tr -s -c 'A-Za-z0-9.' '_' | sed 's/^_*//; s/_*$//')"
 mkdir -p "${DIR}"
 echo "rate=${RATE} seed=${SEED} interarrival=${IA} prompts=${N} episodes=${EP} config=${CONFIG} bin=${BIN} extra=${EXTRA_ARGS} task_args=${TASK_ARGS:-} host=$(hostname)"
 # shellcheck disable=SC2086  # EXTRA_ARGS is a list of flags

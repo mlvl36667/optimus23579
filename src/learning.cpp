@@ -1130,7 +1130,8 @@ void DQNAllocator::set_weights(const std::string& weights) {
 // MetaSwitchAllocator
 // ---------------------------------------------------------------------------
 MetaSwitchAllocator::MetaSwitchAllocator(ArmFactory arms, MetaSwitchOptions options, uint64_t seed)
-    : make_arms_(std::move(arms)), opt_(options), epsilon_(options.epsilon), rng_(seed) {
+    : make_arms_(std::move(arms)), opt_(options), epsilon_(options.epsilon), rng_(seed),
+      noise_rng_(seed ^ 0x9e3779b97f4a7c15ULL) {
     arms_ = make_arms_();
     if (arms_.empty()) throw std::invalid_argument("MetaSwitchAllocator needs at least one arm");
     if (opt_.default_arm < 0 || opt_.default_arm >= static_cast<int>(arms_.size()))
@@ -1226,8 +1227,15 @@ std::optional<AllocationDecision> MetaSwitchAllocator::allocate(
         const double rate_short = recent / 2.0;
         double rate_long = arrivals_.size() / std::clamp(current_time, 2.0, 20.0);
         const auto& schedule = workload().schedule;
-        if (opt_.forecast_s > 0.0 && schedule && prompt.cycle_time >= 0.0)
-            rate_long = schedule->at(prompt.cycle_time + opt_.forecast_s).rate;
+        if (opt_.forecast_s > 0.0 && schedule && prompt.cycle_time >= 0.0) {
+            const double ahead = prompt.cycle_time + opt_.forecast_s + opt_.forecast_shift_s;
+            rate_long = schedule->at(ahead + schedule->period()).rate;  // at() wraps; keep t >= 0
+            if (opt_.forecast_noise > 0.0) {
+                const double sigma = opt_.forecast_noise;
+                rate_long *= std::exp(sigma * std::normal_distribution<double>(0.0, 1.0)(noise_rng_) -
+                                      0.5 * sigma * sigma);
+            }
+        }
         double awake = 0.0;
         if (env_state && !env_state->gpus.empty()) {
             for (const auto& kv : env_state->gpus) awake += kv.second.power_state != "sleep";

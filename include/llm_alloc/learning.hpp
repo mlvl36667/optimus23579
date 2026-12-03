@@ -438,6 +438,11 @@ struct MetaSwitchOptions {
     // second state feature is the scheduled rate forecast_s seconds ahead
     // (a time-of-day forecast) instead of the arrival rate of the last 20 s.
     double forecast_s = 0.0;
+    // Forecast error: the forecast reads the schedule forecast_shift_s late
+    // (negative: early) and multiplies the rate by a log-normal factor
+    // exp(sigma z - sigma^2 / 2), z ~ N(0, 1), drawn at every switch.
+    double forecast_shift_s = 0.0;
+    double forecast_noise = 0.0;
 };
 
 class MetaSwitchAllocator : public Allocator {
@@ -495,6 +500,7 @@ private:
     std::vector<Segment> segments_;
     std::vector<uint64_t> routed_per_arm_;
     std::shared_ptr<DecisionSnapshot> pending_;
+    std::mt19937_64 noise_rng_;
 };
 
 // Clairvoyant reference for non-stationary load: knows the rate schedule and
