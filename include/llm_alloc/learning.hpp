@@ -438,8 +438,9 @@ struct MetaSwitchOptions {
     // second state feature is the scheduled rate forecast_s seconds ahead
     // (a time-of-day forecast) instead of the arrival rate of the last 20 s.
     double forecast_s = 0.0;
-    // Forecast error: the forecast reads the schedule forecast_shift_s late
-    // (negative: early) and multiplies the rate by a log-normal factor
+    // Forecast error: the forecast reads the schedule forecast_s +
+    // forecast_shift_s ahead (a positive shift looks further ahead, a negative
+    // one less far) and multiplies the rate by a log-normal factor
     // exp(sigma z - sigma^2 / 2), z ~ N(0, 1), drawn at every switch.
     double forecast_shift_s = 0.0;
     double forecast_noise = 0.0;
