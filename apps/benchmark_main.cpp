@@ -68,6 +68,11 @@ struct Config {
     // checkpoint is kept for the final evaluation (0 = keep the last).
     int select_every = 0;
     int validation_streams = 2;
+    // Which learners to train and evaluate (--learners, a comma list of dqn,
+    // meta, switch; default all). Splitting a run over several processes
+    // shortens it; each part evaluates the heuristics, and every learner's
+    // result is the same as in the full run.
+    bool run_dqn = true, run_meta = true, run_switch = true;
 };
 
 std::map<std::string, Config> make_configs() {
@@ -329,6 +334,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
 
     json training_curves;
     for (auto& lr : learners) {
+        if (lr.first == "dqn" && !cfg.run_dqn) continue;
+        if (lr.first == "meta" && !cfg.run_meta) continue;
         if (lr.first == "dqn" && cfg.teacher_episodes > 0) {
             // Offline phase: the heuristic acts and the DQN learns from its
             // decisions with the CQL term; then online fine-tuning from a
@@ -386,7 +393,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
     // meta-controller): per schedule phase the best arm, with a common lead
     // time, found by coordinate descent on the validation streams.
     json switch_oracle;
-    if (cfg.meta && workload().schedule) {
+    if (cfg.meta && cfg.run_switch && workload().schedule) {
         const size_t n_phases = workload().schedule->phases.size();
         const int k = meta_learner->n_arms();
         std::vector<int> best_map;
@@ -611,6 +618,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
             result["rate_schedule_mean"] = schedule->mean_rate();
         }
         result["fleet_scale"] = workload().fleet_scale;
+        result["learners"] = {{"dqn", cfg.run_dqn}, {"meta", cfg.run_meta && cfg.meta},
+                              {"switch", cfg.run_switch && cfg.meta}};
         result["fleet"] = {{"small", cfg.n_small}, {"medium", cfg.n_medium}, {"large", cfg.n_large}};
         result["exploration"] = {{"explore_agf", cfg.explore_agf},
                                  {"epsilon_min", cfg.epsilon_min.value_or(0.01)}};
@@ -669,6 +678,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
         std::vector<Evaluation> evaluations;
         for (auto& allocator : heuristics) evaluations.push_back(make_sim_eval(*allocator, prompts));
         for (auto& learner : learners) {
+            if ((learner.first == "dqn" && !cfg.run_dqn) || (learner.first == "meta" && !cfg.run_meta)) continue;
             if (fixed_routing) {
                 learner.second->evaluation_mode = true;
                 learner.second->reset_for_episode();
@@ -730,6 +740,7 @@ int main(int argc, char** argv) {
     std::optional<BurstProfile> burst_override;
     std::optional<int> prompts_override, episodes_override;
     int fleet_scale = 1;
+    std::string learners_choice = "all";
     std::optional<double> beta_d_override, min_quality_override;
     bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
     std::optional<double> explore_agf, epsilon_min, miss_penalty_mwh, quality_penalty_mwh;
@@ -761,6 +772,7 @@ int main(int argc, char** argv) {
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
                     "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
                     "                       [--rate-schedule RATE:SECONDS,...] [--fleet-scale K]\n"
+                    "                       [--learners all|dqn,meta,switch]\n"
                     "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S] [--meta-forecast S]\n"
                     "                        [--forecast-noise SIGMA] [--forecast-shift S]]\n"
                     "  Checkpoints:         [--select-every K [--validation-streams N]]\n");
@@ -799,6 +811,16 @@ int main(int argc, char** argv) {
                 return 1;
             }
             (s == "--miss-penalty-mwh" ? miss_penalty_mwh : quality_penalty_mwh) = value;
+        } else if (s == "--learners" && i + 1 < argc) {
+            learners_choice = argv[++i];
+            std::string rest = learners_choice + ",";
+            for (size_t pos; (pos = rest.find(',')) != std::string::npos; rest.erase(0, pos + 1)) {
+                const std::string part = rest.substr(0, pos);
+                if (part != "all" && part != "dqn" && part != "meta" && part != "switch") {
+                    std::fprintf(stderr, "--learners takes a comma list of all, dqn, meta, switch\n");
+                    return 1;
+                }
+            }
         } else if (s == "--fleet-scale" && i + 1 < argc) {
             const std::string value = argv[++i];
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), fleet_scale);
@@ -1014,6 +1036,20 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--explore-agf needs fixed-model live DQN routing\n");
             return 1;
         }
+        {
+            const std::string list = "," + learners_choice + ",";
+            const bool all = list.find(",all,") != std::string::npos;
+            cfg.run_dqn = all || list.find(",dqn,") != std::string::npos;
+            cfg.run_meta = all || list.find(",meta,") != std::string::npos;
+            cfg.run_switch = all || list.find(",switch,") != std::string::npos;
+        }
+        if (!meta && !cfg.run_dqn) {
+            std::fprintf(stderr, "--learners without dqn needs --meta\n");
+            return 1;
+        }
+        // A part without the meta-controller keeps its set-up (arms and the
+        // heuristic that is its fourth arm), so every part evaluates the same
+        // heuristics; only training and evaluation of the learner are skipped.
         cfg.meta = meta;
         cfg.meta_options = meta_options;
         if (meta_episodes) cfg.meta_episodes = *meta_episodes;
