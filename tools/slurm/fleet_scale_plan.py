@@ -129,6 +129,8 @@ def main():
         print(f"{host:10s} {len(items):3d} tasks, {work / 60:6.1f} h of work on {n} slots, "
               f"done after about {finish / 60:4.1f} h; longest task {max((m for m, *_ in items), default=0) / 60:.1f} h")
         items.sort(reverse=True)  # longest first, as in the plan
+        with open(os.path.join(outdir, f"{host}.minutes"), "w") as f:
+            f.write("".join(f"{m:.1f}\n" for m, *_ in items))
         with open(os.path.join(outdir, f"{host}.txt"), "w") as f:
             for m, routing, shape, k, seed, part in items:
                 schedule, n_prompts = SHAPES[shape]
