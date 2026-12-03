@@ -17,7 +17,7 @@ ROOT=${2:-benchmarks}
 PLAN=tools/slurm/plans/fleet-scale/${HOST}.txt
 [ -s "${PLAN}" ] || { echo "no task plan ${PLAN}" >&2; exit 1; }
 case "${HOST}" in
-  ethnode)   SLOTS=16; SITE="--time=06:00:00" ;;
+  ethnode)   SLOTS=8;  SITE="--time=06:00:00" ;;
   ie350)     SLOTS=4;  SITE="--account=hallgatok --qos=hallgato_qos --partition=gpu --time=12:00:00" ;;
   alijagepe) SLOTS=4;  SITE="--time=UNLIMITED" ;;
   *) echo "unknown host ${HOST}" >&2; exit 1 ;;

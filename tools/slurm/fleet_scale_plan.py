@@ -44,7 +44,7 @@ BASE = {
 # name: (parallel slots, speed relative to ethnode, time limit in minutes,
 #        share of the limit a planned task may use)
 HOSTS = {
-    "ethnode": (16, 1.0, 6 * 60, 0.85),
+    "ethnode": (8, 1.0, 6 * 60, 0.85),  # 16 hardware threads, 8 cores; SLURM allocates cores
     "ie350": (4, 0.93, 12 * 60, 0.90),
     "alijagepe": (4, 0.70, float("inf"), 1.0),
 }
