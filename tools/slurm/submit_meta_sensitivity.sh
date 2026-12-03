@@ -17,7 +17,9 @@
 #                  streams (scheduled switch: exhaustive search when <= 32 maps)
 #   noise   forecast error on the three winning shapes: log-normal sigma
 #           {0.2,0.5,1}, shift {-10,-5,+5} s, and sigma 0.5 with +5 s
-# Environment: SEEDS (default "42 43 44 45 46"), MAX_PARALLEL, BIN, as in submit_load_sweep.sh.
+# Environment: SEEDS (default "42 43 44 45 46"), MAX_PARALLEL, BIN, as in submit_load_sweep.sh;
+# VALIDATION_STREAMS=N adds --validation-streams N, SUFFIX is appended to the
+# result directory and job name (e.g. SUFFIX=-v8).
 set -euo pipefail
 GROUP=${1:?usage: submit_meta_sensitivity.sh GROUP [OUTROOT] (see above)}
 ROOT=${2:-benchmarks}
@@ -71,7 +73,8 @@ case "${GROUP}" in
   switch-*) EXTRA_ARGS="${EXTRA_ARGS} --meta-forecast 10 --validation-streams 8" ;;
   *) EXTRA_ARGS="${EXTRA_ARGS} --meta-forecast 10" ;;
 esac
+[ -n "${VALIDATION_STREAMS:-}" ] && EXTRA_ARGS="${EXTRA_ARGS} --validation-streams ${VALIDATION_STREAMS}"
 export EXTRA_ARGS
-export VARIANTS SEEDS="${SEEDS:-42 43 44 45 46}" JOB_NAME="sens-${GROUP}"
+export VARIANTS SEEDS="${SEEDS:-42 43 44 45 46}" JOB_NAME="sens-${GROUP}${SUFFIX:-}"
 export BIN="${BIN:-./build-joint/llm_benchmark}"
-exec bash tools/slurm/submit_load_sweep.sh "${ROOT}/sens-${GROUP}" 55
+exec bash tools/slurm/submit_load_sweep.sh "${ROOT}/sens-${GROUP}${SUFFIX:-}" 55
