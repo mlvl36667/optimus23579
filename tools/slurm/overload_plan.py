@@ -16,6 +16,7 @@ earliest-finishing GPU) misses about as many deadlines as on five GPUs.
 
 Usage: overload_plan.py calib > tasks.txt
        overload_plan.py main ramp=1.4 spikes=1.3 twolevel=1.5 > tasks.txt
+       overload_plan.py split spikes=1.4 spikes=1.3 > tasks.txt
 """
 import sys
 
@@ -45,11 +46,15 @@ def main():
         for shape in SHAPES:
             for m in M_GRID:
                 print(line(42, shape, m, "meta", " --meta-episodes 1 --validation-streams 1"))
-    elif mode == "main":
-        factors = dict(a.split("=") for a in sys.argv[2:])
-        for shape, m in factors.items():
-            for seed in SEEDS:
-                print(line(seed, shape, float(m), "meta,switch"))
+    elif mode in ("main", "split"):
+        # split: meta-controller and switch search as separate tasks, so that
+        # each fits ethnode's 6 h limit (meta parts first: they are longer).
+        factors = [a.split("=") for a in sys.argv[2:]]
+        parts = ["meta,switch"] if mode == "main" else ["meta", "switch"]
+        for part in parts:
+            for shape, m in factors:
+                for seed in SEEDS:
+                    print(line(seed, shape, float(m), part))
     else:
         sys.exit(__doc__)
 
