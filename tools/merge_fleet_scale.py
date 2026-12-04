@@ -4,9 +4,10 @@
 Long tasks ran in parts (--learners dqn / meta / switch, or meta,switch),
 spread over several hosts. Every part evaluates the heuristics on the same
 evaluation streams, so their metrics must agree; each learner's metrics come
-from the part that trained it. The merged file has the layout of a single run:
-the final_metrics of all allocators, learners set to all, and the training
-curves and switch_oracle block of the part that produced them.
+from the part that trained it. The merge works per evaluation stream (the
+results are the stream means; final_metrics is stream 0 only). The merged
+file has the layout of a single run, with the meta, checkpoint selection,
+switch_oracle and training curves of the part that produced them.
 
 Usage: tools/merge_fleet_scale.py OUT IN_DIR [IN_DIR ...]
 IN_DIR are the downloaded benchmarks/fleet-scale directories of the hosts;
@@ -34,34 +35,42 @@ def main():
 
     problems = 0
     for (base, name), items in sorted(groups.items()):
-        merged, metrics, parts = None, {}, []
+        merged, streams, parts = None, None, []
         for part, path in sorted(items):
             d = json.load(open(path))
             parts.append(part)
             if merged is None:
                 merged = d
-            for m in d["final_metrics"]:
-                a = m["allocator"]
-                if a in metrics and a not in LEARNER:
-                    old = metrics[a]["slo_cost_per_request_mwh"]
-                    if abs(old - m["slo_cost_per_request_mwh"]) > TOL * max(1.0, abs(old)):
-                        print(f"MISMATCH {base} {name} {a}: {old} vs {m['slo_cost_per_request_mwh']}")
-                        problems += 1
-                if a not in metrics or a in LEARNER:
-                    metrics[a] = m
+                streams = [{} for _ in d["evaluation_streams"]]
+            # final_metrics holds evaluation stream 0 only; the results are
+            # the per-stream metrics, merged stream by stream.
+            for i, s in enumerate(d["evaluation_streams"]):
+                for m in s["metrics"]:
+                    a = m["allocator"]
+                    if a in streams[i] and a not in LEARNER:
+                        old = streams[i][a]["slo_cost_per_request_mwh"]
+                        if abs(old - m["slo_cost_per_request_mwh"]) > TOL * max(1.0, abs(old)):
+                            print(f"MISMATCH {base} {name} stream {i} {a}: {old} vs {m['slo_cost_per_request_mwh']}")
+                            problems += 1
+                    if a not in streams[i] or a in LEARNER:
+                        streams[i][a] = m
             if "switch" in re.split(r"[_,]", part):
                 merged["switch_oracle"] = d.get("switch_oracle")
+            if "meta" in re.split(r"[_,]", part):
+                merged["meta"] = d.get("meta")
+                merged["checkpoint_selection"] = d.get("checkpoint_selection")
             curves = merged.get("training_curves") or {}
             for k, v in (d.get("training_curves") or {}).items():
                 if v:
                     curves[k] = v
             merged["training_curves"] = curves
-        missing = [a for a in LEARNER if a not in metrics]
+        missing = [a for a in LEARNER if a not in streams[0]]
         if missing:
-            print(f"MISSING {base} {name}: {missing} (parts {parts})")
-            problems += 1
-        merged["final_metrics"] = list(metrics.values())
-        merged["learners"] = {"dqn": True, "meta": True, "switch": True}
+            print(f"absent {base[-40:]} {name}: {missing} (parts {parts})")
+        merged["evaluation_streams"] = [{**s, "metrics": list(streams[i].values())}
+                                        for i, s in enumerate(merged["evaluation_streams"])]
+        merged["final_metrics"] = list(streams[0].values())
+        merged["learners"] = {LEARNER[a]: a in streams[0] for a in LEARNER}
         merged["merged_from"] = parts
         os.makedirs(os.path.join(out, base), exist_ok=True)
         with open(os.path.join(out, base, name), "w") as f:
