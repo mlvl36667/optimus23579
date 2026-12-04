@@ -142,6 +142,11 @@ struct WorkloadOptions {
     // thresholds that were set for the five-GPU fleet (meta-controller state
     // bins, burst detector floor) compare rate / fleet_scale.
     double fleet_scale = 1.0;
+    // When set (evaluation under a perturbed load, --eval-perturb), arrivals
+    // follow this schedule, while the position in the cycle (cycle_time, phase)
+    // and so every forecast and switch plan still follow `schedule`. Both have
+    // the same period.
+    std::optional<RateSchedule> arrival_schedule;
 };
 WorkloadOptions& workload();
 
@@ -169,6 +174,7 @@ private:
     std::optional<BurstProfile> bursts_;
     bool in_burst_ = false;
     std::optional<RateSchedule> schedule_;
+    std::optional<RateSchedule> arrivals_;  // rates of the arrivals (schedule_ unless perturbed)
     double schedule_offset_ = 0.0;
     double state_left_s_ = 0.0;
 

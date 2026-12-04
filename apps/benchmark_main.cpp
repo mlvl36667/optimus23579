@@ -73,7 +73,39 @@ struct Config {
     // shortens it; each part evaluates the heuristics, and every learner's
     // result is the same as in the full run.
     bool run_dqn = true, run_meta = true, run_switch = true;
+    // After the evaluation, evaluate again under each perturbed load
+    // (--eval-perturb): arrivals follow the changed schedule, while forecasts
+    // and switch plans still follow the nominal one. Kinds: shift (s; the load
+    // pattern comes that much later), peak (factor on the highest-rate
+    // phases), level (factor on every rate).
+    std::vector<std::pair<std::string, double>> eval_perturb;
 };
+
+RateSchedule perturb_schedule(const RateSchedule& nominal, const std::string& kind, double value) {
+    RateSchedule out;
+    if (kind == "level" || kind == "peak") {
+        out = nominal;
+        double peak = 0.0;
+        for (const auto& phase : nominal.phases) peak = std::max(peak, phase.first);
+        for (auto& phase : out.phases)
+            if (kind == "level" || phase.first >= peak) phase.first *= value;
+    } else if (kind == "shift") {
+        // rate(t) = nominal rate at t - value, one full period.
+        const double period = nominal.period();
+        double t = std::fmod(-value, period);
+        if (t < 0.0) t += period;
+        for (double left = period; left > 1e-9;) {
+            const auto point = nominal.at(t);
+            const double length = std::min(point.left_s, left);
+            if (length > 1e-9) out.phases.emplace_back(point.rate, length);
+            left -= length;
+            t = std::fmod(t + length, period);
+        }
+    } else {
+        throw std::invalid_argument("unknown --eval-perturb kind " + kind);
+    }
+    return out;
+}
 
 std::map<std::string, Config> make_configs() {
     std::map<std::string, Config> c;
@@ -670,6 +702,9 @@ std::string run_benchmark(const std::string& name, Config cfg,
         result["evaluation_streams"] = json::array();
     }
 
+    // primary: the nominal evaluation (final_metrics, evaluation_streams);
+    // otherwise the streams go to *streams_out (a perturbed load).
+    auto evaluate = [&](json* streams_out, bool primary) {
     const auto evaluation_start = std::chrono::steady_clock::now();
     for (int stream = 0; stream < evaluation_streams; ++stream) {
         const auto seed = first_evaluation_seed + stream;
@@ -690,13 +725,13 @@ std::string run_benchmark(const std::string& name, Config cfg,
         });
         json metrics = json::array();
         for (const auto& evaluation : evaluations) metrics.push_back(to_json(evaluation));
-        if (stream == 0) result["final_metrics"] = metrics;
+        if (stream == 0 && primary) result["final_metrics"] = metrics;
         if (fixed_routing) {
             json report = {{"seed", seed}, {"metrics", std::move(metrics)}};
             if (record_trace)
                 for (const auto& evaluation : evaluations)
                     report["traces"][evaluation.metrics.allocator_name] = evaluation.trace;
-            result["evaluation_streams"].push_back(std::move(report));
+            streams_out->push_back(std::move(report));
         }
         const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                                              evaluation_start).count();
@@ -704,6 +739,25 @@ std::string run_benchmark(const std::string& name, Config cfg,
         std::printf("PROGRESS phase=eval stream=%d/%d elapsed_s=%.1f eta_s=%.1f\n",
                     stream + 1, evaluation_streams, elapsed, remaining);
         std::fflush(stdout);
+    }
+    };
+    evaluate(fixed_routing ? &result["evaluation_streams"] : nullptr, true);
+    if (!cfg.eval_perturb.empty()) {
+        const RateSchedule nominal = *workload().schedule;
+        for (const auto& [kind, value] : cfg.eval_perturb) {
+            const RateSchedule arrivals = perturb_schedule(nominal, kind, value);
+            char key[64];
+            std::snprintf(key, sizeof key, "%s:%g", kind.c_str(), value);
+            json entry = {{"kind", kind}, {"value", value}, {"rate_schedule", json::array()},
+                          {"evaluation_streams", json::array()}};
+            for (const auto& [rate, seconds] : arrivals.phases)
+                entry["rate_schedule"].push_back({{"rate", rate}, {"seconds", seconds}});
+            result["perturbed"][key] = std::move(entry);
+            std::printf("Evaluating under perturbed load %s...\n", key);
+            workload().arrival_schedule = arrivals;
+            evaluate(&result["perturbed"][key]["evaluation_streams"], false);
+            workload().arrival_schedule.reset();
+        }
     }
 
     const std::string suffix = variant == RoutingVariant::legacy ? "" : "_" + routing_name;
@@ -741,6 +795,7 @@ int main(int argc, char** argv) {
     std::optional<int> prompts_override, episodes_override;
     int fleet_scale = 1;
     std::string learners_choice = "all";
+    std::string eval_perturb_text;
     std::optional<double> beta_d_override, min_quality_override;
     bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
     std::optional<double> explore_agf, epsilon_min, miss_penalty_mwh, quality_penalty_mwh;
@@ -772,6 +827,7 @@ int main(int argc, char** argv) {
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
                     "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
                     "                       [--rate-schedule RATE:SECONDS,...] [--fleet-scale K]\n"
+                    "                       [--eval-perturb shift:S,peak:F,level:F,...]\n"
                     "                       [--learners all|dqn,meta,switch]\n"
                     "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S] [--meta-forecast S]\n"
                     "                        [--forecast-noise SIGMA] [--forecast-shift S]]\n"
@@ -821,6 +877,8 @@ int main(int argc, char** argv) {
                     return 1;
                 }
             }
+        } else if (s == "--eval-perturb" && i + 1 < argc) {
+            eval_perturb_text = argv[++i];
         } else if (s == "--fleet-scale" && i + 1 < argc) {
             const std::string value = argv[++i];
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), fleet_scale);
@@ -1051,6 +1109,28 @@ int main(int argc, char** argv) {
         // heuristic that is its fourth arm), so every part evaluates the same
         // heuristics; only training and evaluation of the learner are skipped.
         cfg.meta = meta;
+        if (!eval_perturb_text.empty()) {
+            if (!workload().schedule) {
+                std::fprintf(stderr, "--eval-perturb needs --rate-schedule\n");
+                return 1;
+            }
+            std::string rest = eval_perturb_text + ",";
+            for (size_t pos; (pos = rest.find(',')) != std::string::npos; rest.erase(0, pos + 1)) {
+                const std::string item = rest.substr(0, pos);
+                const size_t colon = item.find(':');
+                const std::string kind = item.substr(0, colon);
+                double value = 0.0;
+                bool ok = colon != std::string::npos && (kind == "shift" || kind == "peak" || kind == "level");
+                if (ok) {
+                    try { value = std::stod(item.substr(colon + 1)); } catch (const std::exception&) { ok = false; }
+                }
+                if (!ok || !std::isfinite(value) || (kind != "shift" && value <= 0.0)) {
+                    std::fprintf(stderr, "--eval-perturb takes a comma list of shift:SECONDS, peak:FACTOR, level:FACTOR\n");
+                    return 1;
+                }
+                cfg.eval_perturb.emplace_back(kind, value);
+            }
+        }
         cfg.meta_options = meta_options;
         if (meta_episodes) cfg.meta_episodes = *meta_episodes;
         // Exploration reaches its floor after 70% of the meta episodes.

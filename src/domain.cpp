@@ -191,6 +191,7 @@ PromptGenerator::PromptGenerator(double mean_difficulty, double std_difficulty,
             1.0 / (in_burst_ ? b.mean_burst_s : mean_quiet_s))(rng_);
     }
     schedule_ = workload().schedule;
+    arrivals_ = workload().arrival_schedule ? workload().arrival_schedule : schedule_;
     if (schedule_)
         schedule_offset_ = std::uniform_real_distribution<double>(0.0, schedule_->period())(rng_);
 }
@@ -247,7 +248,7 @@ double PromptGenerator::next_interarrival(std::exponential_distribution<double>&
         // gaps are memoryless, so redraw at every phase or burst boundary.
         double elapsed = 0.0;
         for (;;) {
-            const auto point = schedule_->at(clock_ + elapsed + schedule_offset_);
+            const auto point = arrivals_->at(clock_ + elapsed + schedule_offset_);
             double rate = point.rate, horizon = point.left_s;
             if (bursts_) {
                 const auto& b = *bursts_;
