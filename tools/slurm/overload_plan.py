@@ -14,7 +14,7 @@ earliest-finishing GPU) misses about as many deadlines as on five GPUs.
            switch search (the DQN is left out: on the 40-GPU fleet it loses
            to the best rule by 5-7x at proportional load).
 
-Usage: overload_plan.py calib > tasks.txt
+Usage: overload_plan.py [k=K] calib > tasks.txt   (K: fleet scale, default 8)
        overload_plan.py main ramp=1.4 spikes=1.3 twolevel=1.5 > tasks.txt
        overload_plan.py split spikes=1.4 spikes=1.3 > tasks.txt
 """
@@ -41,6 +41,11 @@ def line(seed, shape, m, learners, extra=""):
 
 
 def main():
+    global K
+    args = sys.argv[1:]
+    if args and args[0].startswith("k="):  # fleet scale, default 8
+        K, args = int(args[0][2:]), args[1:]
+    sys.argv = [sys.argv[0]] + args
     mode = sys.argv[1]
     if mode == "calib":
         for shape in SHAPES:

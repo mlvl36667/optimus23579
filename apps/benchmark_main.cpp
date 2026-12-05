@@ -79,6 +79,11 @@ struct Config {
     // pattern comes that much later), peak (factor on the highest-rate
     // phases), level (factor on every rate).
     std::vector<std::pair<std::string, double>> eval_perturb;
+    // Training under varied load (--train-perturb, same kinds): training chunk
+    // c (select_every episodes) and validation stream j draw their arrivals
+    // from perturbation c (j) modulo the list, so the meta-controller, its
+    // checkpoint and the switch plan are chosen for a range of loads.
+    std::vector<std::pair<std::string, double>> train_perturb;
 };
 
 RateSchedule perturb_schedule(const RateSchedule& nominal, const std::string& kind, double value) {
@@ -283,11 +288,19 @@ std::string run_benchmark(const std::string& name, Config cfg,
     };
 
     // Mean reward of the greedy policy on held-out validation streams.
+    const std::optional<RateSchedule> nominal_schedule = workload().schedule;
+    auto set_train_load = [&](size_t index) {
+        if (cfg.train_perturb.empty()) return;
+        const auto& [kind, value] = cfg.train_perturb[index % cfg.train_perturb.size()];
+        workload().arrival_schedule = perturb_schedule(*nominal_schedule, kind, value);
+    };
     auto validate = [&](Allocator& alloc) {
         double total = 0.0;
         for (int j = 0; j < cfg.validation_streams; ++j) {
+            set_train_load(static_cast<size_t>(j));
             PromptGenerator gen(0.5, 0.2, cfg.mean_interarrival, 256, cfg.seed + 300000 + j, cfg.bursts);
             const auto prompts = gen.generate(cfg.n_prompts);
+            workload().arrival_schedule.reset();
             std::vector<GPU> gpus = create_gpu_pool(cfg.n_small, cfg.n_medium, cfg.n_large);
             BatchedSimulator sim(gpus, llm_pool, BatchedConfig{weights});
             alloc.evaluation_mode = true;
@@ -314,9 +327,11 @@ std::string run_benchmark(const std::string& name, Config cfg,
         for (int done = 0; done < episodes; done += chunk) {
             const int n = std::min(chunk, episodes - done);
             set_training_progress_window(offset + done, total);
+            set_train_load(static_cast<size_t>(done / chunk));
             TrainingCurve part = train_learner(
                 alloc, n, cfg.n_prompts, seed + done, cfg.n_small, cfg.n_medium, cfg.n_large,
                 cfg.objective, true, cfg.engine, cfg.mean_interarrival, llm_pool, training_weights, cfg.bursts);
+            workload().arrival_schedule.reset();
             append_curve(curve, part, done);
             if (cfg.select_every <= 0) continue;
             const double score = validate(alloc);
@@ -576,6 +591,12 @@ std::string run_benchmark(const std::string& name, Config cfg,
     } else {
         heuristics = all_heuristic_allocators(cfg.seed);
     }
+    // Validation reward of every heuristic on the learners' validation
+    // streams: a safe controller falls back to the best of them when the
+    // learner's validation reward is lower (evaluated afterwards from these).
+    json heuristic_validation;
+    if (fixed_routing && cfg.meta && cfg.select_every > 0)
+        for (auto& h : heuristics) heuristic_validation[h->name()] = validate(*h);
     auto to_json = [&](const Evaluation& evaluation) {
         const auto& m = evaluation.metrics;
         double util_sum = 0.0;
@@ -683,6 +704,11 @@ std::string run_benchmark(const std::string& name, Config cfg,
             result["meta"]["forecast_shift_s"] = o.forecast_shift_s;
             result["meta"]["forecast_noise"] = o.forecast_noise;
             if (!switch_oracle.is_null()) result["switch_oracle"] = switch_oracle;
+            if (!heuristic_validation.is_null()) result["heuristic_validation"] = heuristic_validation;
+            if (!cfg.train_perturb.empty()) {
+                result["train_perturb"] = json::array();
+                for (const auto& [kind, value] : cfg.train_perturb) result["train_perturb"].push_back({kind, value});
+            }
         }
         if (cfg.select_every > 0)
             result["checkpoint_selection"] = {{"every_episodes", cfg.select_every},
@@ -795,7 +821,7 @@ int main(int argc, char** argv) {
     std::optional<int> prompts_override, episodes_override;
     int fleet_scale = 1;
     std::string learners_choice = "all";
-    std::string eval_perturb_text;
+    std::string eval_perturb_text, train_perturb_text;
     std::optional<double> beta_d_override, min_quality_override;
     bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
     std::optional<double> explore_agf, epsilon_min, miss_penalty_mwh, quality_penalty_mwh;
@@ -827,7 +853,7 @@ int main(int argc, char** argv) {
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
                     "  Objective/workload:  [--objective slo [--miss-penalty-mwh X] [--quality-penalty-mwh Y]]\n"
                     "                       [--rate-schedule RATE:SECONDS,...] [--fleet-scale K]\n"
-                    "                       [--eval-perturb shift:S,peak:F,level:F,...]\n"
+                    "                       [--eval-perturb shift:S,peak:F,level:F,...] [--train-perturb ...]\n"
                     "                       [--learners all|dqn,meta,switch]\n"
                     "  Meta-controller:     [--meta [--meta-episodes N] [--meta-period S] [--meta-beta PER_S] [--meta-forecast S]\n"
                     "                        [--forecast-noise SIGMA] [--forecast-shift S]]\n"
@@ -879,6 +905,8 @@ int main(int argc, char** argv) {
             }
         } else if (s == "--eval-perturb" && i + 1 < argc) {
             eval_perturb_text = argv[++i];
+        } else if (s == "--train-perturb" && i + 1 < argc) {
+            train_perturb_text = argv[++i];
         } else if (s == "--fleet-scale" && i + 1 < argc) {
             const std::string value = argv[++i];
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), fleet_scale);
@@ -1109,12 +1137,14 @@ int main(int argc, char** argv) {
         // heuristic that is its fourth arm), so every part evaluates the same
         // heuristics; only training and evaluation of the learner are skipped.
         cfg.meta = meta;
-        if (!eval_perturb_text.empty()) {
+        for (auto [text, target] : {std::pair{&eval_perturb_text, &cfg.eval_perturb},
+                                    std::pair{&train_perturb_text, &cfg.train_perturb}}) {
+            if (text->empty()) continue;
             if (!workload().schedule) {
-                std::fprintf(stderr, "--eval-perturb needs --rate-schedule\n");
+                std::fprintf(stderr, "--eval-perturb and --train-perturb need --rate-schedule\n");
                 return 1;
             }
-            std::string rest = eval_perturb_text + ",";
+            std::string rest = *text + ",";
             for (size_t pos; (pos = rest.find(',')) != std::string::npos; rest.erase(0, pos + 1)) {
                 const std::string item = rest.substr(0, pos);
                 const size_t colon = item.find(':');
@@ -1125,10 +1155,11 @@ int main(int argc, char** argv) {
                     try { value = std::stod(item.substr(colon + 1)); } catch (const std::exception&) { ok = false; }
                 }
                 if (!ok || !std::isfinite(value) || (kind != "shift" && value <= 0.0)) {
-                    std::fprintf(stderr, "--eval-perturb takes a comma list of shift:SECONDS, peak:FACTOR, level:FACTOR\n");
+                    std::fprintf(stderr, "--eval-perturb / --train-perturb take a comma list of shift:SECONDS, "
+                                         "peak:FACTOR, level:FACTOR\n");
                     return 1;
                 }
-                cfg.eval_perturb.emplace_back(kind, value);
+                target->emplace_back(kind, value);
             }
         }
         cfg.meta_options = meta_options;

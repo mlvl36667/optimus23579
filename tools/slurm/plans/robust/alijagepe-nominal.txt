@@ -1,0 +1,48 @@
+55 49 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 48 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 47 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 46 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 46 --fleet-scale 8 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 46 --fleet-scale 8 --rate-schedule 20:55,300:5 --n-prompts 5200 --learners meta,switch
+55 43 --fleet-scale 8 --rate-schedule 15:60,150:60 --n-prompts 9900 --learners meta,switch
+55 46 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 44 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 43 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 42 --fleet-scale 4 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 48 --fleet-scale 4 --rate-schedule 20:55,300:5 --n-prompts 5200 --learners meta,switch
+55 47 --fleet-scale 4 --rate-schedule 20:55,300:5 --n-prompts 5200 --learners meta,switch
+55 46 --fleet-scale 4 --rate-schedule 20:55,300:5 --n-prompts 5200 --learners meta,switch
+55 45 --fleet-scale 4 --rate-schedule 20:55,300:5 --n-prompts 5200 --learners meta,switch
+55 45 --fleet-scale 4 --rate-schedule 15:60,150:60 --n-prompts 9900 --learners meta,switch
+55 43 --fleet-scale 4 --rate-schedule 15:60,150:60 --n-prompts 9900 --learners meta,switch
+55 42 --fleet-scale 4 --rate-schedule 15:60,150:60 --n-prompts 9900 --learners meta,switch
+55 45 --fleet-scale 8 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 44 --fleet-scale 8 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 43 --fleet-scale 8 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 42 --fleet-scale 8 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 56 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 55 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 54 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 55 --rate-schedule 15:60,150:60 --n-prompts 9900 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 54 --rate-schedule 15:60,150:60 --n-prompts 9900 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 52 --rate-schedule 15:60,150:60 --n-prompts 9900 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 51 --rate-schedule 15:60,150:60 --n-prompts 9900 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 46 --fleet-scale 4 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 45 --fleet-scale 4 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 53 --rate-schedule 20:55,300:5 --n-prompts 5200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 45 --rate-schedule 20:55,300:5 --n-prompts 5200 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 52 --rate-schedule 20:55,300:5 --n-prompts 5200 --learners meta,switch
+55 45 --rate-schedule 20:55,300:5 --n-prompts 5200 --learners meta,switch
+55 55 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 51 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 50 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --learners meta,switch
+55 56 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 45 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 42 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --config joint_routing --teacher-episodes 10 --learners meta,switch
+55 55 --rate-schedule 15:60,150:60 --n-prompts 9900 --learners meta,switch
+55 52 --rate-schedule 15:60,150:60 --n-prompts 9900 --learners meta,switch
+55 45 --rate-schedule 15:60,150:60 --n-prompts 9900 --learners meta,switch
+55 55 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 53 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 50 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
+55 44 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --learners meta,switch
