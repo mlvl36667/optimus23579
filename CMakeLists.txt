@@ -116,6 +116,7 @@ add_library(llm_alloc STATIC
   src/metrics.cpp
   src/batched_simulator.cpp
   src/learning.cpp
+  src/mpc.cpp
 )
 target_include_directories(llm_alloc PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include

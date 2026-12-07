@@ -24,6 +24,7 @@
 #include "llm_alloc/domain.hpp"
 #include "llm_alloc/learning.hpp"
 #include "llm_alloc/metrics.hpp"
+#include "llm_alloc/mpc.hpp"
 #include "llm_alloc/simulator.hpp"
 
 using namespace llm_alloc;
@@ -63,6 +64,10 @@ struct Config {
     bool meta = false;
     int meta_episodes = 200;
     MetaSwitchOptions meta_options;
+    // Model predictive control over the meta-controller's arms (--learners
+    // mpc, evaluation only: it plans with simulator rollouts, nothing is trained).
+    bool run_mpc = false;
+    MpcOptions mpc_options;
     // Checkpoint selection: every select_every training episodes, the greedy
     // policy is scored on validation_streams held-out streams and the best
     // checkpoint is kept for the final evaluation (0 = keep the last).
@@ -73,6 +78,10 @@ struct Config {
     // shortens it; each part evaluates the heuristics, and every learner's
     // result is the same as in the full run.
     bool run_dqn = true, run_meta = true, run_switch = true;
+    // Lead times (s) the clairvoyant switch search tries (--switch-leads, a
+    // comma list). A long search can run as one part per lead; the merge then
+    // keeps the part with the best validation reward.
+    std::vector<double> switch_leads{0.0, 5.0, 10.0};
     // After the evaluation, evaluate again under each perturbed load
     // (--eval-perturb): arrivals follow the changed schedule, while forecasts
     // and switch plans still follow the nominal one. Kinds: shift (s; the load
@@ -375,6 +384,14 @@ std::string run_benchmark(const std::string& name, Config cfg,
         meta_learner = meta.get();
         learners.emplace_back("meta", std::move(meta));
     }
+    MpcAllocator* mpc_learner = nullptr;
+    if (cfg.run_mpc) {
+        if (!fixed_routing || cfg.engine != "batched")
+            throw std::invalid_argument("--learners mpc needs a fixed-routing config on the batched engine");
+        auto mpc = std::make_unique<MpcAllocator>(meta_arms, cfg.mpc_options, cfg.seed);
+        mpc_learner = mpc.get();
+        learners.emplace_back("mpc", std::move(mpc));
+    }
     auto dqn_snapshot = [dqn_learner]() -> std::function<void()> {
         return [weights = dqn_learner->weights(), dqn_learner] { dqn_learner->set_weights(weights); };
     };
@@ -383,6 +400,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
     for (auto& lr : learners) {
         if (lr.first == "dqn" && !cfg.run_dqn) continue;
         if (lr.first == "meta" && !cfg.run_meta) continue;
+        if (lr.first == "mpc") continue;  // plans; nothing to train
         if (lr.first == "dqn" && cfg.teacher_episodes > 0) {
             // Offline phase: the heuristic acts and the DQN learns from its
             // decisions with the CQL term; then online fine-tuning from a
@@ -446,7 +464,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
         std::vector<int> best_map;
         double best_lead = 0.0, best_score = -std::numeric_limits<double>::infinity();
         std::string switch_search = "coordinate_descent";
-        for (double lead : {0.0, 5.0, 10.0}) {
+        for (double lead : cfg.switch_leads) {
             auto score_of = [&](const std::vector<int>& map) {
                 ScheduledSwitchAllocator candidate(meta_arms, map, lead);
                 return validate(candidate);
@@ -485,6 +503,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
         }
         switch_oracle = {{"lead_s", best_lead}, {"validation_mean_reward", best_score},
                          {"search", switch_search}, {"validation_streams", cfg.validation_streams},
+                         {"leads_tried", cfg.switch_leads},
                          {"phase_arm", json::array()}};
         for (int a : best_map) switch_oracle["phase_arm"].push_back(meta_learner->arm_names()[a]);
         learners.emplace_back("switch_oracle",
@@ -672,7 +691,7 @@ std::string run_benchmark(const std::string& name, Config cfg,
         }
         result["fleet_scale"] = workload().fleet_scale;
         result["learners"] = {{"dqn", cfg.run_dqn}, {"meta", cfg.run_meta && cfg.meta},
-                              {"switch", cfg.run_switch && cfg.meta}};
+                              {"switch", cfg.run_switch && cfg.meta}, {"mpc", cfg.run_mpc}};
         result["fleet"] = {{"small", cfg.n_small}, {"medium", cfg.n_medium}, {"large", cfg.n_large}};
         result["exploration"] = {{"explore_agf", cfg.explore_agf},
                                  {"epsilon_min", cfg.epsilon_min.value_or(0.01)}};
@@ -786,6 +805,16 @@ std::string run_benchmark(const std::string& name, Config cfg,
         }
     }
 
+    if (mpc_learner) {
+        const auto& o = mpc_learner->options();
+        json usage = json::object();
+        const auto names = mpc_learner->arm_names();
+        for (size_t i = 0; i < names.size(); ++i) usage[names[i]] = mpc_learner->arm_decisions()[i];
+        result["mpc"] = {{"arms", names}, {"period_s", o.period_s}, {"horizon_s", o.horizon_s},
+                         {"tail_s", o.tail_s}, {"samples", o.samples}, {"forecast", o.forecast},
+                         {"decisions", usage}, {"switches", mpc_learner->switches()},
+                         {"planning_seconds", mpc_learner->planning_seconds()}};
+    }
     const std::string suffix = variant == RoutingVariant::legacy ? "" : "_" + routing_name;
     const std::string seed_suffix = training_seed ? "_seed" + std::to_string(*training_seed) : "";
     std::string out_path = outdir + "/" + name + suffix + seed_suffix + ".json";
@@ -822,6 +851,7 @@ int main(int argc, char** argv) {
     int fleet_scale = 1;
     std::string learners_choice = "all";
     std::string eval_perturb_text, train_perturb_text;
+    std::vector<double> switch_leads{0.0, 5.0, 10.0};
     std::optional<double> beta_d_override, min_quality_override;
     bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
     std::optional<double> explore_agf, epsilon_min, miss_penalty_mwh, quality_penalty_mwh;
@@ -832,6 +862,7 @@ int main(int argc, char** argv) {
     bool meta = false;
     std::optional<int> meta_episodes, select_every, validation_streams;
     MetaSwitchOptions meta_options;
+    MpcOptions mpc_options;
     const auto parse_positive = [](const std::string& value, double& out) {
         // std::from_chars for double is unavailable in Apple libc++.
         char* end = nullptr;
@@ -898,10 +929,23 @@ int main(int argc, char** argv) {
             std::string rest = learners_choice + ",";
             for (size_t pos; (pos = rest.find(',')) != std::string::npos; rest.erase(0, pos + 1)) {
                 const std::string part = rest.substr(0, pos);
-                if (part != "all" && part != "dqn" && part != "meta" && part != "switch") {
-                    std::fprintf(stderr, "--learners takes a comma list of all, dqn, meta, switch\n");
+                if (part != "all" && part != "dqn" && part != "meta" && part != "switch" && part != "mpc") {
+                    std::fprintf(stderr, "--learners takes a comma list of all, dqn, meta, switch, mpc\n");
                     return 1;
                 }
+            }
+        } else if (s == "--switch-leads" && i + 1 < argc) {
+            switch_leads.clear();
+            std::string rest = std::string(argv[++i]) + ",";
+            for (size_t pos; (pos = rest.find(',')) != std::string::npos; rest.erase(0, pos + 1)) {
+                const std::string part = rest.substr(0, pos);
+                char* end = nullptr;
+                const double lead = std::strtod(part.c_str(), &end);
+                if (part.empty() || end != part.c_str() + part.size() || !(lead >= 0.0)) {
+                    std::fprintf(stderr, "--switch-leads takes a comma list of non-negative seconds\n");
+                    return 1;
+                }
+                switch_leads.push_back(lead);
             }
         } else if (s == "--eval-perturb" && i + 1 < argc) {
             eval_perturb_text = argv[++i];
@@ -949,6 +993,27 @@ int main(int argc, char** argv) {
             meta_options.forecast_shift_s = std::strtod(value.c_str(), &end);
             if (value.empty() || end != value.c_str() + value.size() || !std::isfinite(meta_options.forecast_shift_s)) {
                 std::fprintf(stderr, "--forecast-shift requires a number of seconds\n");
+                return 1;
+            }
+        } else if ((s == "--mpc-horizon" || s == "--mpc-tail" || s == "--mpc-period") && i + 1 < argc) {
+            double value = 0.0;
+            if (!parse_positive(argv[++i], value)) {
+                std::fprintf(stderr, "%s requires a positive number of seconds\n", s.c_str());
+                return 1;
+            }
+            (s == "--mpc-horizon" ? mpc_options.horizon_s
+                                  : s == "--mpc-tail" ? mpc_options.tail_s : mpc_options.period_s) = value;
+        } else if (s == "--mpc-samples" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), mpc_options.samples);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || mpc_options.samples < 1) {
+                std::fprintf(stderr, "--mpc-samples requires a positive integer\n");
+                return 1;
+            }
+        } else if (s == "--mpc-forecast" && i + 1 < argc) {
+            mpc_options.forecast = argv[++i];
+            if (mpc_options.forecast != "schedule" && mpc_options.forecast != "persistence") {
+                std::fprintf(stderr, "--mpc-forecast takes schedule or persistence\n");
                 return 1;
             }
         } else if (s == "--meta-forecast" && i + 1 < argc) {
@@ -1106,6 +1171,7 @@ int main(int argc, char** argv) {
             if (dqn_ext.cql_alpha <= 0.0) dqn_ext.cql_alpha = 1.0;
         }
         cfg.dqn_ext = dqn_ext;
+        cfg.switch_leads = switch_leads;
         cfg.mask_free_slot = mask_free_slot;
         cfg.hybrid_actions = hybrid_actions;
         cfg.gpu_features = gpu_features;
@@ -1128,8 +1194,11 @@ int main(int argc, char** argv) {
             cfg.run_dqn = all || list.find(",dqn,") != std::string::npos;
             cfg.run_meta = all || list.find(",meta,") != std::string::npos;
             cfg.run_switch = all || list.find(",switch,") != std::string::npos;
+            // Opt-in only ("all" leaves it out): it is slow and needs no training.
+            cfg.run_mpc = list.find(",mpc,") != std::string::npos;
         }
-        if (!meta && !cfg.run_dqn) {
+        cfg.mpc_options = mpc_options;
+        if (!meta && !cfg.run_dqn && !cfg.run_mpc) {
             std::fprintf(stderr, "--learners without dqn needs --meta\n");
             return 1;
         }

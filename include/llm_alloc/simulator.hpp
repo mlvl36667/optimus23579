@@ -43,10 +43,31 @@ struct GPUObservation {
     }
 };
 
+class Allocator;
+
+// A copy-on-demand view of the full simulator state at a decision, for
+// planners that look ahead (model predictive control). rollout() copies the
+// state, lets `arm` route the given future arrivals (sorted by arrival time,
+// none before the current time) for horizon_s seconds, then lets the fleet
+// work for tail_s more seconds without new arrivals, and returns the cost of
+// that stretch in the units of the reward (negated): weighted fleet energy,
+// plus the latency and deadline costs of requests that finish, plus the
+// quality costs of the routed arrivals, plus a missed deadline for every
+// request still unfinished at the end and already past its deadline.
+// Requests already in the system count only through latency and deadline.
+class SimulationFork {
+public:
+    virtual ~SimulationFork() = default;
+    virtual double rollout(Allocator& arm, const std::vector<Prompt>& future,
+                           double horizon_s, double tail_s) const = 0;
+};
+
 struct EnvObservation {
     double time = 0.0;
     std::optional<size_t> remaining_arrivals;
     std::map<int, GPUObservation> gpus;
+    // Set by the batched engine for allocators that ask for it (needs_fork).
+    const SimulationFork* fork = nullptr;
 
     const GPUObservation* get(int gpu_id) const {
         auto it = gpus.find(gpu_id);
@@ -76,6 +97,8 @@ public:
 
     virtual std::string name() const = 0;
     virtual bool needs_queue_details() const { return false; }
+    // Planners that simulate ahead get EnvObservation::fork.
+    virtual bool needs_fork() const { return false; }
 
     // --- optional learner hooks (default no-ops) ---
     virtual bool is_learner() const { return false; }

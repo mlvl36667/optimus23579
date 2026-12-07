@@ -10,6 +10,7 @@
 #include "llm_alloc/domain.hpp"
 #include "llm_alloc/learning.hpp"
 #include "llm_alloc/metrics.hpp"
+#include "llm_alloc/mpc.hpp"
 #include "llm_alloc/simulator.hpp"
 #include "llm_alloc/shadow_price.hpp"
 
@@ -1332,6 +1333,107 @@ TEST(meta_switch_with_one_arm_reproduces_that_heuristic) {
     for (const auto& r : r2) e2 += r.energy;
     CHECK_CLOSE(e2, e1, 1e-9 * e1);
     CHECK_CLOSE(meta.arm_usage().at(0), 1.0, 1e-12);
+}
+
+namespace {
+// Routes with AGF and, at every arrival, simulates ahead from the real state.
+struct ForkProbe : Allocator {
+    ActiveGpuFirstAllocator agf{3.0};
+    std::vector<double> costs;
+    bool repeatable = true;
+    std::optional<AllocationDecision> allocate(const Prompt& p, std::vector<GPU>& gpus,
+                                               const std::vector<LLM>& pool, double t,
+                                               const EnvObservation* env) override {
+        if (env && env->fork) {
+            ActiveGpuFirstAllocator arm(3.0);
+            const std::vector<Prompt> future{p};
+            const double a = env->fork->rollout(arm, future, 5.0, 3.0);
+            const double b = env->fork->rollout(arm, future, 5.0, 3.0);
+            repeatable = repeatable && a == b;
+            costs.push_back(a);
+        }
+        return agf.allocate(p, gpus, pool, t, env);
+    }
+    std::string name() const override { return "fork_probe"; }
+    bool needs_queue_details() const override { return true; }
+    bool needs_fork() const override { return true; }
+};
+}  // namespace
+
+TEST(simulation_fork_rollouts_leave_the_real_run_unchanged) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(2, 2, 1);
+    PromptGenerator gen(0.5, 0.2, 0.05, 256, 7);
+    const auto prompts = gen.generate(300);
+    ActiveGpuFirstAllocator agf(3.0);
+    ForkProbe probe;
+    BatchedSimulator s1(gpus, pool), s2(gpus, pool);
+    const auto r1 = s1.run(agf, prompts), r2 = s2.run(probe, prompts);
+    CHECK(r1.size() == r2.size());
+    for (size_t i = 0; i < r1.size(); ++i) {
+        CHECK(r1[i].prompt.id == r2[i].prompt.id);
+        CHECK(r1[i].latency == r2[i].latency);
+        CHECK(r1[i].energy == r2[i].energy);
+    }
+    CHECK(s1.wake_energy == s2.wake_energy);
+    CHECK(probe.costs.size() == prompts.size());
+    CHECK(probe.repeatable);
+    for (double c : probe.costs) CHECK(c > 0.0);  // at least idle energy over 8 s
+}
+
+TEST(mpc_with_one_arm_reproduces_that_heuristic) {
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    const auto gpus = create_gpu_pool(2, 2, 1);
+    PromptGenerator gen(0.5, 0.2, 0.05, 256, 7);
+    const auto prompts = gen.generate(300);
+    ActiveGpuFirstAllocator agf(3.0);
+    MpcOptions options;
+    options.forecast = "persistence";
+    options.horizon_s = 4.0;
+    MpcAllocator mpc([] {
+        std::vector<std::unique_ptr<Allocator>> arms;
+        arms.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        return arms;
+    }, options, 1);
+    mpc.reset_for_episode();
+    BatchedSimulator s1(gpus, pool), s2(gpus, pool);
+    const auto r1 = s1.run(agf, prompts), r2 = s2.run(mpc, prompts);
+    CHECK(r1.size() == r2.size());
+    double e1 = 0.0, e2 = 0.0;
+    for (const auto& r : r1) e1 += r.energy;
+    for (const auto& r : r2) e2 += r.energy;
+    CHECK(e1 == e2);
+    CHECK(mpc.switches() == 0);
+    CHECK(mpc.arm_decisions().at(0) > 0);
+}
+
+TEST(mpc_plans_with_the_schedule_and_picks_among_arms) {
+    // Calm, then a long peak that one consolidated GPU cannot carry: with the
+    // schedule forecast the planner must use both arms at some point.
+    workload().schedule = RateSchedule::parse("10:20,200:10");
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    PromptGenerator gen(0.5, 0.2, 1.0, 256, 3);
+    const auto prompts = gen.generate(2500);
+    MpcOptions options;
+    options.horizon_s = 10.0;
+    options.samples = 1;
+    MpcAllocator mpc([] {
+        std::vector<std::unique_ptr<Allocator>> arms;
+        arms.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        arms.push_back(std::make_unique<EarliestCompletionAllocator>());
+        return arms;
+    }, options, 2);
+    mpc.reset_for_episode();
+    RewardWeights w = RewardWeights::profile("energy");
+    w.deadline_s = 3.0;
+    w.deadline_miss_penalty = 108.0;
+    BatchedSimulator sim(create_gpu_pool(2, 2, 1), pool, BatchedConfig{w});
+    const auto results = sim.run(mpc, prompts);
+    workload().schedule.reset();
+    CHECK(results.size() + static_cast<size_t>(sim.dropped) == prompts.size());
+    CHECK(mpc.arm_decisions().at(0) > 0);
+    CHECK(mpc.arm_decisions().at(1) > 0);
+    CHECK(mpc.switches() > 0);
 }
 
 TEST(meta_switch_learns_from_deferred_credit_and_prefers_the_cheaper_arm) {

@@ -27,7 +27,7 @@ import sys
 
 PUE = [1.0, 1.2, 1.5]
 HOST_W = [0.0, 50.0, 100.0]
-LEARNERS = ("dqn", "meta", "switch_oracle")
+LEARNERS = ("dqn", "meta", "switch_oracle", "mpc")
 
 
 def mean_rate(schedule):

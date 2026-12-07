@@ -72,31 +72,290 @@ struct GPUState {
     }
 };
 
-EnvObservation observe(const std::map<int, GPUState>& states, double t, bool queue_details) {
-    EnvObservation obs;
-    obs.time = t;
-    for (const auto& kv : states) {
-        const GPUState& st = kv.second;
-        GPUObservation go;
-        go.gpu_id = kv.first;
-        go.vram = st.gpu->vram;
-        go.power_state = st.power_state;
-        if (st.loaded_llm.has_value()) go.loaded_llm_size = st.loaded_llm->size;
-        go.active_count = static_cast<int>(st.active.size());
-        go.capacity = st.capacity();
-        go.waiting_count = static_cast<int>(st.waiting.size());
-        go.wake_ready_at = st.wake_ready_at;
-        go.idle_since = st.idle_since;
-        if (queue_details) {
-            for (const Sequence& seq : st.active)
-                go.active_remaining_tokens.push_back(seq.target_tokens - seq.generated);
-            for (const Sequence& seq : st.waiting)
-                go.waiting_tokens.push_back(seq.target_tokens);
+// The fleet's physical state and one simulation tick, without the learning
+// bookkeeping. Copyable: a copy owns its GPUs, so a planner can simulate
+// ahead from any decision (rollout) without touching the real run.
+class Engine final : public SimulationFork {
+public:
+    Engine(std::vector<GPU>& gpus, const std::vector<LLM>& llm_pool, const BatchedConfig& config)
+        : gpus_(&gpus), llm_pool_(&llm_pool), cfg_(config) {
+        for (GPU& g : gpus) {
+            GPUState st;
+            st.gpu = &g;
+            states.emplace(g.id, std::move(st));
         }
-        obs.gpus.emplace(kv.first, std::move(go));
     }
-    return obs;
-}
+
+    Engine(const Engine& other)
+        : SimulationFork(), owned_(*other.gpus_), gpus_(&owned_), llm_pool_(other.llm_pool_),
+          cfg_(other.cfg_), states(other.states), t(other.t), active_energy(other.active_energy),
+          idle_energy(other.idle_energy), sleep_energy(other.sleep_energy), wake_energy(other.wake_energy) {
+        cfg_.record_wake_events = false;
+        for (auto& kv : states) {
+            auto it = std::find_if(owned_.begin(), owned_.end(), [&](const GPU& g) { return g.id == kv.first; });
+            if (it == owned_.end()) throw std::logic_error("Engine copy: GPU missing");
+            kv.second.gpu = &*it;
+        }
+    }
+    Engine& operator=(const Engine&) = delete;
+
+    double fleet_energy() const { return active_energy + idle_energy + sleep_energy + wake_energy; }
+    double nonactive_energy() const { return idle_energy + sleep_energy + wake_energy; }
+
+    bool all_empty() const {
+        for (const auto& kv : states) {
+            if (!kv.second.active.empty() || !kv.second.waiting.empty()) return false;
+        }
+        return true;
+    }
+
+    EnvObservation observe(bool queue_details) const {
+        EnvObservation obs;
+        obs.time = t;
+        for (const auto& kv : states) {
+            const GPUState& st = kv.second;
+            GPUObservation go;
+            go.gpu_id = kv.first;
+            go.vram = st.gpu->vram;
+            go.power_state = st.power_state;
+            if (st.loaded_llm.has_value()) go.loaded_llm_size = st.loaded_llm->size;
+            go.active_count = static_cast<int>(st.active.size());
+            go.capacity = st.capacity();
+            go.waiting_count = static_cast<int>(st.waiting.size());
+            go.wake_ready_at = st.wake_ready_at;
+            go.idle_since = st.idle_since;
+            if (queue_details) {
+                for (const Sequence& seq : st.active)
+                    go.active_remaining_tokens.push_back(seq.target_tokens - seq.generated);
+                for (const Sequence& seq : st.waiting)
+                    go.waiting_tokens.push_back(seq.target_tokens);
+            }
+            obs.gpus.emplace(kv.first, std::move(go));
+        }
+        return obs;
+    }
+
+    // Queue a routed request on its GPU, waking the GPU if it sleeps.
+    void place(const Prompt& prompt, const GPU& gpu, const LLM& llm, size_t arrival_index) {
+        GPUState& st = states.at(gpu.id);
+        Sequence seq;
+        seq.prompt = prompt;
+        seq.llm = llm;
+        seq.target_tokens = compute_output_tokens(prompt, llm);
+        seq.arrival_index = arrival_index;
+        seq.admitted_time = t;
+        st.waiting.push_back(std::move(seq));
+        if (cfg_.power_management && st.power_state == "sleep") begin_wake(st);
+    }
+
+    // Steps 2-5 of a tick: wake-ups complete, admission, one decode step,
+    // power states and the attribution of overhead energy.
+    void physics_tick() {
+        // 2) Transition waking GPUs to idle once cold start completes
+        if (cfg_.power_management) {
+            for (auto& kv : states) {
+                GPUState& st = kv.second;
+                if (st.power_state == "waking" && t >= st.wake_ready_at) {
+                    st.power_state = "idle";
+                    st.idle_since = t;
+                }
+            }
+        }
+
+        // 3) Admission control
+        for (auto& kv : states) {
+            GPUState& st = kv.second;
+            if (cfg_.power_management && st.power_state == "waking") continue;
+            admit(st);
+        }
+
+        // 4) Decode one step on every active GPU
+        for (auto& kv : states) decode_step(kv.second);
+
+        // 5) Power-state bookkeeping + non-active energy
+        double overhead_before = idle_energy + sleep_energy;
+        for (auto& kv : states) tick_power(kv.second);
+
+        // 5b) Attribute this tick's overhead energy across in-flight sequences
+        double overhead = idle_energy + sleep_energy - overhead_before;
+        std::vector<Sequence*> in_flight;
+        for (auto& kv : states) {
+            for (Sequence& s : kv.second.active) in_flight.push_back(&s);
+        }
+        if (!in_flight.empty() && overhead > 0) {
+            double share = overhead / in_flight.size();
+            for (Sequence* s : in_flight) s->overhead_energy += share;
+        }
+    }
+
+    // Remove finished sequences, calling on_done(sequence, gpu, end_time).
+    template <class F>
+    void finish(F&& on_done) {
+        double end_time = t + cfg_.dt;
+        for (auto& entry : states) {
+            GPUState& st = entry.second;
+            GPU& gpu = *st.gpu;
+            for (auto it = st.active.begin(); it != st.active.end();) {
+                if (it->done()) {
+                    gpu.jobs_completed += 1;
+                    on_done(*it, gpu, end_time);
+                    it = st.active.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+
+    double service_cost(double latency, double quality) const {
+        const auto& w = cfg_.reward_weights;
+        return w.latency * latency + w.quality_loss * (1.0 - quality) +
+            w.min_quality_penalty * std::max(0.0, w.min_quality - quality) +
+            (w.deadline_s > 0.0 && latency > w.deadline_s ? w.deadline_miss_penalty : 0.0);
+    }
+
+    double rollout(Allocator& arm, const std::vector<Prompt>& future, double horizon_s,
+                   double tail_s) const override {
+        Engine sim(*this);
+        const auto& w = cfg_.reward_weights;
+        const double miss = w.deadline_s > 0.0 ? w.deadline_miss_penalty : 0.0;
+        const bool queue_details = arm.needs_queue_details();
+        const double arrivals_end = t + horizon_s, end = arrivals_end + tail_s;
+        const double energy_start = sim.fleet_energy();
+        double cost = 0.0;
+        size_t next = 0;
+        auto latency_cost = [&](double latency) {
+            return w.latency * latency + (w.deadline_s > 0.0 && latency > w.deadline_s ? miss : 0.0);
+        };
+        while (sim.t < end - 1e-9) {
+            while (next < future.size() && future[next].arrival_time <= sim.t && sim.t < arrivals_end) {
+                const Prompt& prompt = future[next++];
+                EnvObservation env = sim.observe(queue_details);
+                auto decision = arm.allocate(prompt, *sim.gpus_, *llm_pool_, sim.t, &env);
+                if (!decision.has_value() || decision->gpu == nullptr ||
+                    !decision->llm.fits_on(*decision->gpu)) {
+                    cost += miss;
+                    continue;
+                }
+                const double quality = compute_quality(prompt, decision->llm);
+                cost += w.quality_loss * (1.0 - quality) +
+                    w.min_quality_penalty * std::max(0.0, w.min_quality - quality);
+                sim.place(prompt, *decision->gpu, decision->llm, 0);
+            }
+            sim.physics_tick();
+            sim.finish([&](const Sequence& seq, GPU&, double end_time) {
+                cost += latency_cost(end_time - seq.prompt.arrival_time);
+            });
+            sim.t += cfg_.dt;
+        }
+        for (const auto& kv : sim.states) {
+            for (const auto* queue : {&kv.second.active, &kv.second.waiting})
+                for (const Sequence& seq : *queue)
+                    if (w.deadline_s > 0.0 && end - seq.prompt.arrival_time > w.deadline_s) cost += miss;
+        }
+        return cost + w.energy * (sim.fleet_energy() - energy_start);
+    }
+
+    std::vector<GPU>& gpus() { return *gpus_; }
+
+private:
+    std::vector<GPU> owned_;           // a copy's own GPUs (empty in the real run)
+    std::vector<GPU>* gpus_;
+    const std::vector<LLM>* llm_pool_;
+    BatchedConfig cfg_;
+
+public:
+    std::map<int, GPUState> states;
+    double t = 0.0;
+    double active_energy = 0.0, idle_energy = 0.0, sleep_energy = 0.0, wake_energy = 0.0;
+    std::vector<WakeEvent> wake_events;
+
+private:
+    void begin_wake(GPUState& st) {
+        st.power_state = "waking";
+        st.wake_ready_at = t + st.gpu->wake_up_latency();
+        st.loaded_llm.reset();
+        st.energy += st.gpu->wake_up_energy();
+        wake_energy += st.gpu->wake_up_energy();
+        if (cfg_.record_wake_events)
+            wake_events.push_back({st.gpu->id, t, st.wake_ready_at, st.gpu->wake_up_energy()});
+    }
+
+    // Admit waiting sequences into the active batch up to capacity.
+    void admit(GPUState& st) {
+        if (st.waiting.empty()) return;
+        if (!st.loaded_llm.has_value() && st.active.empty()) {
+            st.loaded_llm = st.waiting.front().llm;
+        } else if (cfg_.allow_model_switch && st.active.empty()) {
+            st.loaded_llm = st.waiting.front().llm;
+        }
+        int cap = st.capacity();
+        size_t i = 0;
+        while (i < st.waiting.size() && static_cast<int>(st.active.size()) < cap) {
+            if (st.waiting[i].llm.name == st.loaded_llm->name) {
+                st.active.push_back(std::move(st.waiting[i]));
+                st.waiting.erase(st.waiting.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+    }
+
+    void tick_power(GPUState& st) {
+        if (!st.active.empty()) {
+            st.power_state = "active";
+            return;  // energy already charged by decode step
+        }
+        if (!cfg_.power_management) {
+            st.energy += st.gpu->idle_power() * cfg_.dt;
+            idle_energy += st.gpu->idle_power() * cfg_.dt;
+            return;
+        }
+        if (st.power_state == "waking") {
+            st.energy += st.gpu->idle_power() * cfg_.dt;
+            idle_energy += st.gpu->idle_power() * cfg_.dt;
+            return;
+        }
+        if (st.power_state == "sleep") {
+            st.energy += st.gpu->sleep_power() * cfg_.dt;
+            sleep_energy += st.gpu->sleep_power() * cfg_.dt;
+            return;
+        }
+        if (st.power_state != "idle") {
+            st.power_state = "idle";
+            st.idle_since = t;
+        }
+        st.energy += st.gpu->idle_power() * cfg_.dt;
+        idle_energy += st.gpu->idle_power() * cfg_.dt;
+        if (t - st.idle_since >= cfg_.sleep_timeout) {
+            st.power_state = "sleep";
+            st.loaded_llm.reset();
+        }
+    }
+
+    // Run one decode step for a GPU's active batch.
+    void decode_step(GPUState& st) {
+        if (st.active.empty() || !st.loaded_llm.has_value()) return;
+        int batch_size = static_cast<int>(st.active.size());
+        int max_batch = st.capacity();
+        const LLM& llm = *st.loaded_llm;
+        GPU& gpu = *st.gpu;
+
+        double step_dur = decode_step_duration(llm, gpu, batch_size);
+        double tokens_this_tick = cfg_.dt / step_dur;
+        if (tokens_this_tick <= 0) return;
+
+        double power = step_power(gpu, batch_size, max_batch);
+        st.energy += power * cfg_.dt;
+        active_energy += power * cfg_.dt;
+        st.busy_ticks += 1;
+
+        for (Sequence& seq : st.active) {
+            seq.generated += tokens_this_tick;
+            seq.active_energy += power * cfg_.dt / batch_size;
+        }
+    }
+};
 
 }  // namespace
 
@@ -113,13 +372,10 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
                                              bool online_update) {
     const BatchedConfig& cfg = config_;
     const bool queue_details = allocator.needs_queue_details();
+    const bool fork = allocator.needs_fork();
 
-    std::map<int, GPUState> states;
-    for (GPU& g : gpus_) {
-        GPUState st;
-        st.gpu = &g;
-        states.emplace(g.id, std::move(st));
-    }
+    Engine engine(gpus_, llm_pool_, cfg);
+    double& t = engine.t;
 
     std::stable_sort(prompts.begin(), prompts.end(),
               [](const Prompt& a, const Prompt& b) { return a.arrival_time < b.arrival_time; });
@@ -131,7 +387,6 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
     active_energy = idle_energy = sleep_energy = wake_energy = accounting_error = 0.0;
     wake_events.clear();
 
-    double t = 0.0;
     arrival_transitions.clear();
     if (prompts.empty()) return results;
     std::shared_ptr<DecisionSnapshot> previous_decision;
@@ -142,7 +397,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
     double interval_quality_sum = 0.0;
     size_t interval_quality_count = 0;
 
-    auto fleet_energy = [&]() { return active_energy + idle_energy + sleep_energy + wake_energy; };
+    auto fleet_energy = [&]() { return engine.fleet_energy(); };
 
     // Deferred credit assignment (cfg.credit): a decision's transition is
     // delivered once it has been emitted (next arrival known) and its own
@@ -161,7 +416,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
     std::map<size_t, PendingCredit> pending_credit;
     size_t previous_index = 0;
     double previous_nonactive = 0.0;
-    auto nonactive_energy = [&]() { return idle_energy + sleep_energy + wake_energy; };
+    auto nonactive_energy = [&]() { return engine.nonactive_energy(); };
     auto try_deliver = [&](size_t index) {
         auto found = pending_credit.find(index);
         if (found == pending_credit.end() || !found->second.emitted || !found->second.finished) return;
@@ -227,82 +482,8 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         interval_quality_count = 0;
     };
 
-    auto all_empty = [&]() {
-        for (auto& kv : states) {
-            if (!kv.second.active.empty() || !kv.second.waiting.empty()) return false;
-        }
-        return true;
-    };
-
-    // helper: begin waking a sleeping GPU
-    auto begin_wake = [&](GPUState& st) {
-        st.power_state = "waking";
-        st.wake_ready_at = t + st.gpu->wake_up_latency();
-        st.loaded_llm.reset();
-        st.energy += st.gpu->wake_up_energy();
-        wake_energy += st.gpu->wake_up_energy();
-        if (cfg.record_wake_events)
-            wake_events.push_back({st.gpu->id, t, st.wake_ready_at, st.gpu->wake_up_energy()});
-    };
-
-    // helper: admit waiting sequences into active batch up to capacity
-    auto admit = [&](GPUState& st) {
-        if (st.waiting.empty()) return;
-        if (!st.loaded_llm.has_value() && st.active.empty()) {
-            st.loaded_llm = st.waiting.front().llm;
-        } else if (cfg.allow_model_switch && st.active.empty()) {
-            st.loaded_llm = st.waiting.front().llm;
-        }
-        int cap = st.capacity();
-        size_t i = 0;
-        while (i < st.waiting.size() && static_cast<int>(st.active.size()) < cap) {
-            if (st.waiting[i].llm.name == st.loaded_llm->name) {
-                st.active.push_back(std::move(st.waiting[i]));
-                st.waiting.erase(st.waiting.begin() + i);
-            } else {
-                ++i;
-            }
-        }
-    };
-
-    // helper: tick power management
-    auto tick_power = [&](GPUState& st) {
-        if (!st.active.empty()) {
-            st.power_state = "active";
-            return;  // energy already charged by decode step
-        }
-        if (!cfg.power_management) {
-            st.energy += st.gpu->idle_power() * cfg.dt;
-            idle_energy += st.gpu->idle_power() * cfg.dt;
-            return;
-        }
-        if (st.power_state == "waking") {
-            st.energy += st.gpu->idle_power() * cfg.dt;
-            idle_energy += st.gpu->idle_power() * cfg.dt;
-            return;
-        }
-        if (st.power_state == "sleep") {
-            st.energy += st.gpu->sleep_power() * cfg.dt;
-            sleep_energy += st.gpu->sleep_power() * cfg.dt;
-            return;
-        }
-        if (st.power_state != "idle") {
-            st.power_state = "idle";
-            st.idle_since = t;
-        }
-        st.energy += st.gpu->idle_power() * cfg.dt;
-        idle_energy += st.gpu->idle_power() * cfg.dt;
-        if (t - st.idle_since >= cfg.sleep_timeout) {
-            st.power_state = "sleep";
-            st.loaded_llm.reset();
-        }
-    };
-
     const auto service_cost = [&](double latency, double quality) {
-        const auto& w = cfg.reward_weights;
-        return w.latency * latency + w.quality_loss * (1.0 - quality) +
-            w.min_quality_penalty * std::max(0.0, w.min_quality - quality) +
-            (w.deadline_s > 0.0 && latency > w.deadline_s ? w.deadline_miss_penalty : 0.0);
+        return engine.service_cost(latency, quality);
     };
 
     // helper: make a JobResult from a finished sequence
@@ -334,51 +515,17 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         return r;
     };
 
-    // helper: run one decode step for a GPU's active batch
-    auto decode_step = [&](GPUState& st) {
-        if (st.active.empty() || !st.loaded_llm.has_value()) return;
-        int batch_size = static_cast<int>(st.active.size());
-        int max_batch = st.capacity();
-        const LLM& llm = *st.loaded_llm;
-        GPU& gpu = *st.gpu;
-
-        double step_dur = decode_step_duration(llm, gpu, batch_size);
-        double tokens_this_tick = cfg.dt / step_dur;
-        if (tokens_this_tick <= 0) return;
-
-        double power = step_power(gpu, batch_size, max_batch);
-        st.energy += power * cfg.dt;
-        active_energy += power * cfg.dt;
-        st.busy_ticks += 1;
-
-        for (Sequence& seq : st.active) {
-            seq.generated += tokens_this_tick;
-            seq.active_energy += power * cfg.dt / batch_size;
-        }
-    };
-
-    auto finish_sequences = [&](GPUState& st) {
-        GPU& gpu = *st.gpu;
-        double end_time = t + cfg.dt;
-        // Collect finished sequences, build results, then erase.
-        for (auto it = st.active.begin(); it != st.active.end();) {
-            if (it->done()) {
-                gpu.jobs_completed += 1;
-                JobResult result = make_result(*it, gpu, end_time);
-                results.push_back(result);
-                const double own_service = service_cost(result.latency, result.quality);
-                if (deferred && cfg.credit.decision_service) {
-                    request_finished(it->arrival_index, it->active_energy, own_service, result.quality, 1);
-                } else {
-                    interval_quality_sum += result.quality;
-                    ++interval_quality_count;
-                    interval_service_cost += own_service;
-                    if (deferred) request_finished(it->arrival_index, it->active_energy, 0.0, 0.0, 0);
-                }
-                it = st.active.erase(it);
-            } else {
-                ++it;
-            }
+    auto on_finished = [&](const Sequence& seq, GPU& gpu, double end_time) {
+        JobResult result = make_result(seq, gpu, end_time);
+        results.push_back(result);
+        const double own_service = service_cost(result.latency, result.quality);
+        if (deferred && cfg.credit.decision_service) {
+            request_finished(seq.arrival_index, seq.active_energy, own_service, result.quality, 1);
+        } else {
+            interval_quality_sum += result.quality;
+            ++interval_quality_count;
+            interval_service_cost += own_service;
+            if (deferred) request_finished(seq.arrival_index, seq.active_energy, 0.0, 0.0, 0);
         }
     };
 
@@ -387,8 +534,9 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         while (pending_idx < prompts.size() && prompts[pending_idx].arrival_time <= t) {
             const Prompt& prompt = prompts[pending_idx];
             pending_idx++;
-            EnvObservation env_state = observe(states, t, queue_details);
+            EnvObservation env_state = engine.observe(queue_details);
             env_state.remaining_arrivals = prompts.size() - pending_idx + 1;
+            if (fork) env_state.fork = &engine;
             auto successor = allocator.arrival_state(prompt, gpus_, t, &env_state);
             emit_transition(successor, false);
             auto decision = allocator.allocate(prompt, gpus_, llm_pool_, t, &env_state);
@@ -409,59 +557,15 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
                 }
                 continue;
             }
-            GPUState& st = states.at(decision->gpu->id);
-            int target = compute_output_tokens(prompt, decision->llm);
-            Sequence seq;
-            seq.prompt = prompt;
-            seq.llm = decision->llm;
-            seq.target_tokens = target;
-            seq.arrival_index = previous_index;
-            seq.admitted_time = t;
-            st.waiting.push_back(std::move(seq));
-            if (cfg.power_management && st.power_state == "sleep") {
-                begin_wake(st);
-            }
+            engine.place(prompt, *decision->gpu, decision->llm, previous_index);
         }
 
-        // 2) Transition waking GPUs to idle once cold start completes
-        if (cfg.power_management) {
-            for (auto& kv : states) {
-                GPUState& st = kv.second;
-                if (st.power_state == "waking" && t >= st.wake_ready_at) {
-                    st.power_state = "idle";
-                    st.idle_since = t;
-                }
-            }
-        }
-
-        // 3) Admission control
-        for (auto& kv : states) {
-            GPUState& st = kv.second;
-            if (cfg.power_management && st.power_state == "waking") continue;
-            admit(st);
-        }
-
-        // 4) Decode one step on every active GPU
-        for (auto& kv : states) decode_step(kv.second);
-
-        // 5) Power-state bookkeeping + non-active energy
-        double overhead_before = idle_energy + sleep_energy;
-        for (auto& kv : states) tick_power(kv.second);
-
-        // 5b) Attribute this tick's overhead energy across in-flight sequences
-        double overhead = idle_energy + sleep_energy - overhead_before;
-        std::vector<Sequence*> in_flight;
-        for (auto& kv : states) {
-            for (Sequence& s : kv.second.active) in_flight.push_back(&s);
-        }
-        if (!in_flight.empty() && overhead > 0) {
-            double share = overhead / in_flight.size();
-            for (Sequence* s : in_flight) s->overhead_energy += share;
-        }
-        for (auto& entry : states) finish_sequences(entry.second);
+        // 2)-5) Wake-ups, admission, decode step, power states
+        engine.physics_tick();
+        engine.finish(on_finished);
 
         // 6) Online learner feedback
-        bool episode_over = (pending_idx >= prompts.size()) && all_empty();
+        bool episode_over = (pending_idx >= prompts.size()) && engine.all_empty();
 
         // 7) Advance time / termination
         t += cfg.dt;
@@ -473,9 +577,15 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
     if (!pending_credit.empty())
         throw std::logic_error("Deferred credit: a transition was never delivered");
 
+    active_energy = engine.active_energy;
+    idle_energy = engine.idle_energy;
+    sleep_energy = engine.sleep_energy;
+    wake_energy = engine.wake_energy;
+    wake_events = engine.wake_events;
+
     // Energy accounting
     double total_gpu_energy = 0.0;
-    for (auto& kv : states) total_gpu_energy += kv.second.energy;
+    for (auto& kv : engine.states) total_gpu_energy += kv.second.energy;
     double job_energy = 0.0;
     for (const JobResult& r : results) job_energy += r.energy;
     total_idle_energy = std::max(0.0, total_gpu_energy - job_energy);
