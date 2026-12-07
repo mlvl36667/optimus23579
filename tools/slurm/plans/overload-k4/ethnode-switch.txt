@@ -1,0 +1,20 @@
+55 42 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 0
+55 43 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 0
+55 44 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 0
+55 45 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 0
+55 46 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 0
+55 42 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 5
+55 43 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 5
+55 44 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 5
+55 45 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 5
+55 46 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 5
+55 42 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 10
+55 43 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 10
+55 44 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 10
+55 45 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 10
+55 46 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners switch --switch-leads 10
+55 42 --fleet-scale 4 --rate-schedule 27:60,270:60 --n-prompts 17820 --config joint_routing --teacher-episodes 10 --learners switch
+55 43 --fleet-scale 4 --rate-schedule 27:60,270:60 --n-prompts 17820 --config joint_routing --teacher-episodes 10 --learners switch
+55 44 --fleet-scale 4 --rate-schedule 27:60,270:60 --n-prompts 17820 --config joint_routing --teacher-episodes 10 --learners switch
+55 45 --fleet-scale 4 --rate-schedule 27:60,270:60 --n-prompts 17820 --config joint_routing --teacher-episodes 10 --learners switch
+55 46 --fleet-scale 4 --rate-schedule 27:60,270:60 --n-prompts 17820 --config joint_routing --teacher-episodes 10 --learners switch

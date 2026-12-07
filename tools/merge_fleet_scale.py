@@ -9,6 +9,9 @@ results are the stream means; final_metrics is stream 0 only). The merged
 file has the layout of a single run, with the meta, checkpoint selection,
 switch_oracle and training curves of the part that produced them.
 
+A switch search split by lead time (--switch-leads) runs as several switch
+parts; the merge keeps the one with the best validation reward.
+
 Usage: tools/merge_fleet_scale.py OUT IN_DIR [IN_DIR ...]
 IN_DIR are the downloaded benchmarks/fleet-scale directories of the hosts;
 OUT gets one directory per setting (the name without _learners_*).
@@ -36,9 +39,17 @@ def main():
     problems = 0
     for (base, name), items in sorted(groups.items()):
         merged, streams, parts = None, None, []
+        best_switch = -float("inf")
         for part, path in sorted(items):
             d = json.load(open(path))
             parts.append(part)
+            # A switch search split by lead time (--switch-leads) gives several
+            # switch parts; keep the one with the best validation reward.
+            take_switch = False
+            if "switch" in re.split(r"[_,]", part) and d.get("switch_oracle"):
+                score = d["switch_oracle"]["validation_mean_reward"]
+                take_switch = score > best_switch
+                best_switch = max(best_switch, score)
             if merged is None:
                 merged = d
                 streams = [{} for _ in d["evaluation_streams"]]
@@ -52,9 +63,11 @@ def main():
                         if abs(old - m["slo_cost_per_request_mwh"]) > TOL * max(1.0, abs(old)):
                             print(f"MISMATCH {base} {name} stream {i} {a}: {old} vs {m['slo_cost_per_request_mwh']}")
                             problems += 1
+                    if a == "switch_oracle" and not take_switch:
+                        continue
                     if a not in streams[i] or a in LEARNER:
                         streams[i][a] = m
-            if "switch" in re.split(r"[_,]", part):
+            if take_switch:
                 merged["switch_oracle"] = d.get("switch_oracle")
             if "meta" in re.split(r"[_,]", part):
                 merged["meta"] = d.get("meta")

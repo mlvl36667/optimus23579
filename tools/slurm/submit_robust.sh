@@ -18,8 +18,8 @@ case "${VARIANT}" in
   *) echo "unknown variant ${VARIANT}" >&2; exit 1 ;;
 esac
 case "${HOST}" in
-  ethnode)   SLOTS=8; SITE="--time=06:00:00" ;;
-  ie350)     SLOTS=4; SITE="--account=hallgatok --qos=hallgato_qos --partition=gpu --time=12:00:00" ;;
+  ethnode)   SLOTS=8; SITE="--time=7-00:00:00" ;;
+  ie350)     SLOTS=4; SITE="--account=hallgatok --qos=hallgato_qos --partition=gpu --time=7-00:00:00" ;;
   alijagepe) SLOTS=4; SITE="--time=UNLIMITED" ;;
   *) echo "unknown host ${HOST}" >&2; exit 1 ;;
 esac

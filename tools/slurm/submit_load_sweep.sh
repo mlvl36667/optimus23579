@@ -10,7 +10,7 @@
 # variant gets its own result directory); STREAM_S sets the stream length;
 # SEEDS="42 43 44" (default) lists the DQN training seeds.
 # SITE_ARGS defaults per cluster: the ie350-gpu "gpu" partition needs the
-# student account/QOS; elsewhere (e.g. ethnode, 6 h limit) the default partition.
+# student account/QOS; elsewhere (e.g. ethnode) the default partition.
 set -euo pipefail
 OUT=${1:?usage: submit_load_sweep.sh OUTDIR [RATE ...]}; shift
 RATES=("$@")
@@ -30,9 +30,9 @@ NAME=${JOB_NAME:-load-sweep}
 MAX_PARALLEL=${MAX_PARALLEL:-0}
 if [ -z "${SITE_ARGS+x}" ]; then
   if sinfo -h -p gpu -o %P 2>/dev/null | grep -q gpu; then
-    SITE_ARGS="--account=hallgatok --qos=hallgato_qos --partition=gpu --time=12:00:00"
+    SITE_ARGS="--account=hallgatok --qos=hallgato_qos --partition=gpu --time=7-00:00:00"
   else
-    SITE_ARGS="--time=06:00:00"
+    SITE_ARGS="--time=7-00:00:00"
   fi
 fi
 [ -x "${BIN}" ] || { echo "missing benchmark binary ${BIN}" >&2; exit 1; }

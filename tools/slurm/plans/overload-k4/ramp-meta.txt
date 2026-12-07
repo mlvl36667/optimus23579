@@ -1,0 +1,5 @@
+55 42 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners meta
+55 43 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners meta
+55 44 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners meta
+55 45 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners meta
+55 46 --fleet-scale 4 --rate-schedule 18:15,54:15,108:15,180:15,270:15,360:15,180:15,54:15 --n-prompts 18360 --config joint_routing --teacher-episodes 10 --learners meta
