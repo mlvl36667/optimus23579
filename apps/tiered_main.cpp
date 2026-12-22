@@ -108,7 +108,9 @@ LLM find_model(const std::string& name) {
 
 [[noreturn]] void usage() {
     std::printf(
-        "Usage: llm_tiered curves|fleet [options]\n"
+        "Usage: llm_tiered curves|fleet|calibrate [options]\n"
+        "  calibrate: --measurements PATH --model NAME fits bandwidths to measure_moe.py output\n"
+        "  --placement hot|layer, --vram-fraction F, --spill-ssd   fix where the experts sit\n"
         "  --model NAME          curves: MoE preset (%s)\n"
         "  --pool A,B            fleet: models (MoE presets or SmallLM, MediumLM, LargeLM)\n"
         "  --nodes SPEC          TIER:HOST[:COUNT],...  (HOST: none, ram, ssd, ram_ssd)\n"
@@ -125,7 +127,9 @@ LLM find_model(const std::string& name) {
 }
 
 struct Overrides {
-    std::optional<double> zipf, bw_vram, bw_ram, bw_ssd, ram_gb, overlap;
+    std::optional<double> zipf, bw_vram, bw_ram, bw_ssd, ram_gb, overlap, vram_fraction;
+    std::optional<ExpertPlacement> placement;
+    bool spill_ssd = false;
 };
 
 void apply(const Overrides& o, LLM& llm, std::vector<GPU>& gpus) {
@@ -138,6 +142,9 @@ void apply(const Overrides& o, LLM& llm, std::vector<GPU>& gpus) {
         if (o.bw_ssd) h.bw_ssd_gbps = *o.bw_ssd;
         if (o.ram_gb) h.ram_gb = *o.ram_gb;
         if (o.overlap) h.overlap = *o.overlap;
+        if (o.placement) h.placement = *o.placement;
+        if (o.vram_fraction) h.vram_fraction = *o.vram_fraction;
+        if (o.spill_ssd) h.spill_to_ssd = true;
         g.host = std::make_shared<const HostSpec>(h);
     }
 }
@@ -278,13 +285,164 @@ json run_fleet(const FleetOptions& opt) {
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// Calibration against measurements (tools/tiered/measure_moe.py)
+// ---------------------------------------------------------------------------
+struct Observation {
+    std::string label;
+    Size tier = Size::LARGE;
+    double f_cpu = 0.0;       // share of expert bytes kept in host memory (Layer placement)
+    double ssd_limit_gb = 0.0;
+    int batch = 1;
+    double step_s = 0.0;
+};
+
+std::vector<Observation> load_observations(const std::string& path, const LLM& model) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("cannot read " + path);
+    const json records = json::parse(in);
+    std::vector<Observation> obs;
+    for (const json& r : records) {
+        if (r.value("bench_returncode", 1) != 0) continue;
+        Observation o;
+        o.label = r["label"].get<std::string>();
+        o.tier = o.label == "3090" ? Size::LARGE : Size::SMALL;
+        o.f_cpu = static_cast<double>(r["n_cpu_moe"].get<int>()) / model.moe->n_layers;
+        o.ssd_limit_gb = r.value("ssd_limit_gb", 0.0);
+        o.batch = 1;
+        o.step_s = 1.0 / r["tg_tokens_per_s"].get<double>();
+        obs.push_back(o);
+        if (r.value("batched_returncode", 1) != 0 || !r.contains("batched_raw")) continue;
+        std::stringstream lines(r["batched_raw"].get<std::string>());
+        for (std::string line; std::getline(lines, line);) {
+            if (line.empty() || line[0] != '|') continue;
+            std::vector<std::string> cells;
+            std::stringstream ls(line);
+            for (std::string cell; std::getline(ls, cell, '|');) cells.push_back(cell);
+            if (cells.size() < 9) continue;
+            try {
+                const int b = std::stoi(cells[3]);
+                const double s_tg = std::stod(cells[8]);
+                if (b <= 1 || s_tg <= 0) continue;  // B = 1 comes from llama-bench
+                Observation ob = o;
+                ob.batch = b;
+                ob.step_s = b / s_tg;
+                obs.push_back(ob);
+            } catch (const std::exception&) {}
+        }
+    }
+    return obs;
+}
+
+struct Params {
+    double bw_vram_large = 450, bw_vram_small = 290, bw_ram = 25, bw_ssd = 2, slowdown = 0.12, zipf = 0.5;
+    double overhead = 1.5;  // GB of the memory limit not available to the page cache
+};
+
+double predict_step(const Observation& o, const LLM& model_in, const Params& p) {
+    MoESpec moe = *model_in.moe;
+    moe.zipf_s = p.zipf;
+    HostSpec h = host_preset("ram", o.tier);
+    h.batch_slowdown = p.slowdown;
+    h.bw_vram_gbps = o.tier == Size::LARGE ? p.bw_vram_large : p.bw_vram_small;
+    h.bw_ram_gbps = p.bw_ram;
+    h.bw_ssd_gbps = p.bw_ssd;
+    h.placement = ExpertPlacement::Layer;
+    // Experts of the first n_cpu_moe layers sit in host memory. With a memory
+    // limit, the page cache keeps a share of them (limit minus process overhead
+    // over their size, a uniform-reuse approximation); the rest is read from SSD.
+    double f_ram = o.f_cpu, f_ssd = 0.0;
+    if (o.ssd_limit_gb > 0.0 && o.f_cpu > 0.0) {
+        const double cpu_gb = o.f_cpu * moe.expert_gb();
+        const double hit = std::clamp((o.ssd_limit_gb - p.overhead) / cpu_gb, 0.0, 1.0);
+        f_ssd = (1.0 - hit) * o.f_cpu;
+        f_ram = hit * o.f_cpu;
+    }
+    return tiered_step_times_at(moe, h, 1.0 - o.f_cpu, f_ram, f_ssd, o.batch).total;
+}
+
+double calib_cost(const std::vector<Observation>& obs, const LLM& model, const Params& p) {
+    double cost = 0.0;
+    for (const Observation& o : obs) {
+        const double d = std::log(predict_step(o, model, p)) - std::log(o.step_s);
+        cost += d * d;
+    }
+    return cost / std::max<size_t>(1, obs.size());
+}
+
+// Coordinate search: multiplicative steps for bandwidths, additive for the rest.
+double fit(const std::vector<Observation>& obs, const LLM& model, Params& p, const std::vector<std::string>& names) {
+    auto slot = [&](const std::string& n, Params& q) -> double* {
+        if (n == "bw_vram_large") return &q.bw_vram_large;
+        if (n == "bw_vram_small") return &q.bw_vram_small;
+        if (n == "bw_ram") return &q.bw_ram;
+        if (n == "bw_ssd") return &q.bw_ssd;
+        if (n == "slowdown") return &q.slowdown;
+        if (n == "zipf") return &q.zipf;
+        return &q.overhead;
+    };
+    double best = calib_cost(obs, model, p);
+    for (int sweep = 0; sweep < 8; ++sweep) {
+        const double span = std::pow(1.6, 5 - sweep);
+        for (const std::string& name : names) {
+            const bool additive = name == "slowdown" || name == "zipf" || name == "overhead";
+            const double base = *slot(name, p);
+            for (int k = -20; k <= 20; ++k) {
+                Params trial = p;
+                double* target = slot(name, trial);
+                if (additive) *target = std::max(0.0, base + (name == "overhead" ? 0.5 : 0.05) * k * span / 2.0);
+                else *target = base * std::pow(span, k / 20.0);
+                const double c = calib_cost(obs, model, trial);
+                if (c < best) { best = c; *slot(name, p) = *target; }
+            }
+        }
+    }
+    return best;
+}
+
+json run_calibrate(const std::string& path, const LLM& model) {
+    const std::vector<Observation> all = load_observations(path, model);
+    if (all.empty()) throw std::runtime_error("no usable measurements in " + path);
+    std::vector<Observation> plain, limited;
+    for (const Observation& o : all) (o.ssd_limit_gb > 0.0 ? limited : plain).push_back(o);
+    Params p;
+    // Stage 1: VRAM / RAM tiers and batch behaviour from runs without a memory limit.
+    std::vector<std::string> names{"bw_vram_large", "slowdown", "zipf"};
+    bool small = false, ram = false;
+    for (const Observation& o : plain) { small |= o.tier == Size::SMALL; ram |= o.f_cpu > 0.0; }
+    if (small) names.push_back("bw_vram_small");
+    if (ram) names.push_back("bw_ram");
+    double stage1 = plain.empty() ? 0.0 : fit(plain, model, p, names);
+    // Stage 2: SSD speed and page-cache overhead from the memory-limited runs.
+    double stage2 = 0.0;
+    if (!limited.empty()) stage2 = fit(limited, model, p, {"bw_ssd", "overhead"});
+    json out = {{"model", model.name}, {"rms_log_error_ram_vram", std::sqrt(stage1)}, {"rms_log_error_ssd", std::sqrt(stage2)},
+                {"params", {{"bw_vram_large_gbps", p.bw_vram_large}, {"bw_vram_small_gbps", p.bw_vram_small},
+                            {"bw_ram_gbps", p.bw_ram}, {"bw_ssd_gbps", p.bw_ssd},
+                            {"batch_slowdown", p.slowdown}, {"zipf_s", p.zipf}, {"cache_overhead_gb", p.overhead}}}};
+    out["points"] = json::array();
+    std::printf("%-7s %6s %6s %5s %10s %10s %7s\n", "gpu", "f_cpu", "ssdlim", "B", "meas tok/s", "pred tok/s", "err%");
+    for (const Observation& o : all) {
+        const double pred = predict_step(o, model, p);
+        std::printf("%-7s %6.2f %6.1f %5d %10.1f %10.1f %+6.1f\n", o.label.c_str(), o.f_cpu, o.ssd_limit_gb, o.batch,
+                    o.batch / o.step_s, o.batch / pred, 100.0 * (pred / o.step_s - 1.0));
+        out["points"].push_back({{"gpu", o.label}, {"f_cpu", o.f_cpu}, {"ssd_limit_gb", o.ssd_limit_gb}, {"batch", o.batch},
+                                 {"measured_tokens_per_s", o.batch / o.step_s}, {"predicted_tokens_per_s", o.batch / pred}});
+    }
+    std::printf("RMS log error: VRAM/RAM runs %.3f, SSD runs %.3f\n"
+                "bw_vram 3090 %.0f / 3070Ti %.0f GB/s, bw_ram %.1f, bw_ssd %.2f, batch_slowdown %.3f, zipf_s %.2f, "
+                "cache overhead %.1f GB\n", std::sqrt(stage1), std::sqrt(stage2), p.bw_vram_large, p.bw_vram_small,
+                p.bw_ram, p.bw_ssd, p.slowdown, p.zipf, p.overhead);
+    return out;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) usage();
     const std::string mode = argv[1];
     std::string model = "qwen3-30b-a3b", nodes_text = "LARGE:none,LARGE:ram,SMALL:ram,SMALL:ssd,SMALL:ram_ssd";
-    std::string json_path;
+    std::string json_path, measurements;
     FleetOptions fleet;
     fleet.pool = {"qwen3-30b-a3b"};
     try {
@@ -309,12 +467,19 @@ int main(int argc, char** argv) {
             else if (a == "--ram-gb") fleet.over.ram_gb = std::stod(next());
             else if (a == "--overlap") fleet.over.overlap = std::stod(next());
             else if (a == "--json") json_path = next();
+            else if (a == "--measurements") measurements = next();
+            else if (a == "--placement") fleet.over.placement = next() == "hot" ? ExpertPlacement::Hot : ExpertPlacement::Layer;
+            else if (a == "--vram-fraction") fleet.over.vram_fraction = std::stod(next());
+            else if (a == "--spill-ssd") fleet.over.spill_ssd = true;
             else usage();
         }
         fleet.nodes = parse_nodes(nodes_text);
         json out;
         if (mode == "curves") {
             out = run_curves(find_model(model), fleet.nodes, fleet.over);
+        } else if (mode == "calibrate") {
+            if (measurements.empty()) usage();
+            out = run_calibrate(measurements, find_model(model));
         } else if (mode == "fleet") {
             out = run_fleet(fleet);
             std::printf("fleet %s | pool %s | %.2f req/s | cost $%.0f\n"

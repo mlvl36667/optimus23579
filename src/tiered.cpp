@@ -17,9 +17,11 @@ double tier_vram_gb(Size s) {
 
 namespace {
 
+// A node without a HostSpec has no host tiers; its bandwidth is the tier's preset.
 const HostSpec& host_or_default(const GPU& gpu) {
-    static const HostSpec kDefault;
-    return gpu.host ? *gpu.host : kDefault;
+    static const HostSpec kNone[3] = {host_preset("none", Size::SMALL), host_preset("none", Size::MEDIUM),
+                                      host_preset("none", Size::LARGE)};
+    return gpu.host ? *gpu.host : kNone[size_value(gpu.vram) - 1];
 }
 
 const MoESpec& spec_of(const LLM& llm) {
@@ -93,10 +95,20 @@ Placement place_moe(const LLM& llm, const GPU& gpu) {
         p.f_vram = 1.0;
         return p;
     }
-    const double in_vram = std::min(experts, free_vram);
-    const double rest = experts - in_vram;
-    const double in_ram = std::min(rest, std::max(0.0, h.ram_gb));
-    const double in_ssd = rest - in_ram;
+    double in_vram = std::min(experts, free_vram);
+    double in_ram, in_ssd;
+    if (h.vram_fraction >= 0.0) {
+        in_vram = std::min(in_vram, experts * std::min(1.0, h.vram_fraction));
+        if (in_vram + 1e-9 < experts * std::min(1.0, h.vram_fraction)) return p;  // does not fit
+        const double rest = experts - in_vram;
+        in_ram = h.spill_to_ssd ? 0.0 : rest;
+        in_ssd = rest - in_ram;
+        if (in_ram > h.ram_gb + 1e-9) return p;
+    } else {
+        const double rest = experts - in_vram;
+        in_ram = std::min(rest, std::max(0.0, h.ram_gb));
+        in_ssd = rest - in_ram;
+    }
     if (in_ssd > h.ssd_gb + 1e-9) return p;
     p.fits = true;
     p.f_vram = in_vram / experts;
@@ -110,11 +122,8 @@ bool LLM::fits_on(const GPU& gpu) const {
     return size_value(size) <= size_value(gpu.vram);
 }
 
-StepTimes tiered_step_times(const LLM& llm, const GPU& gpu, int batch) {
-    const MoESpec& m = spec_of(llm);
-    const HostSpec& h = host_or_default(gpu);
-    const Placement pl = place_moe(llm, gpu);
-    if (!pl.fits) throw std::logic_error("model does not fit on this node: " + llm.name);
+StepTimes tiered_step_times_at(const MoESpec& m, const HostSpec& h, double f_vram, double f_ram,
+                               double f_ssd, int batch) {
     const int b = std::max(1, batch);
     StepTimes t;
     const int n = m.n_experts;
@@ -122,13 +131,20 @@ StepTimes tiered_step_times(const LLM& llm, const GPU& gpu, int batch) {
     double u_v = 0.0, u_r = 0.0, u_s = 0.0;
     if (m.expert_gb() > 0.0) {
         const std::vector<double> probs = expert_probabilities(n, m.top_k, m.zipf_s);
-        const double a = n * pl.f_vram;
-        const double c = n * (pl.f_vram + pl.f_ram);
-        u_v = distinct_experts(probs, 0.0, a, b);
-        u_r = distinct_experts(probs, a, c, b);
-        u_s = distinct_experts(probs, c, static_cast<double>(n), b);
+        if (h.placement == ExpertPlacement::Hot) {
+            const double a = n * f_vram;
+            const double c = n * (f_vram + f_ram);
+            u_v = distinct_experts(probs, 0.0, a, b);
+            u_r = distinct_experts(probs, a, c, b);
+            u_s = distinct_experts(probs, c, static_cast<double>(n), b);
+        } else {
+            const double all = distinct_experts(probs, 0.0, static_cast<double>(n), b);
+            u_v = f_vram * all;
+            u_r = f_ram * all;
+            u_s = f_ssd * all;
+        }
     }
-    const double penalty = 1.0 + physics().batch_slowdown * std::sqrt(static_cast<double>(b - 1));
+    const double penalty = 1.0 + h.batch_slowdown * std::sqrt(static_cast<double>(b - 1));
     t.vram = (m.shared_gb + per_expert_gb * u_v) / h.bw_vram_gbps * penalty;
     t.ram = per_expert_gb * u_r / h.bw_ram_gbps;
     t.ssd = per_expert_gb * u_s / h.bw_ssd_gbps;
@@ -136,6 +152,13 @@ StepTimes tiered_step_times(const LLM& llm, const GPU& gpu, int batch) {
     const double longest = std::max({t.vram, t.ram, t.ssd});
     t.total = (1.0 - h.overlap) * sum + h.overlap * longest;
     return t;
+}
+
+StepTimes tiered_step_times(const LLM& llm, const GPU& gpu, int batch) {
+    const MoESpec& m = spec_of(llm);
+    const Placement pl = place_moe(llm, gpu);
+    if (!pl.fits) throw std::logic_error("model does not fit on this node: " + llm.name);
+    return tiered_step_times_at(m, host_or_default(gpu), pl.f_vram, pl.f_ram, pl.f_ssd, batch);
 }
 
 double tiered_step_seconds(const LLM& llm, const GPU& gpu, int batch) {
@@ -178,15 +201,15 @@ LLM moe_model_preset(const std::string& name) {
     double capability = 0.0;
     if (name == "qwen3-30b-a3b") {
         // Q4_K_M GGUF 18.6 GB; 48 layers x 128 experts, 8 active, 3.3B active parameters.
-        m.total_gb = 18.6; m.shared_gb = 1.1; m.n_experts = 128; m.top_k = 8;
-        m.zipf_s = 0.5; m.kv_gb_per_seq = 0.4; capability = 0.80;
+        m.total_gb = 18.6; m.shared_gb = 1.1; m.n_experts = 128; m.top_k = 8; m.n_layers = 48;
+        m.zipf_s = 1.06; m.kv_gb_per_seq = 0.4; capability = 0.80;  // zipf_s fitted
     } else if (name == "gpt-oss-20b") {
         // MXFP4 GGUF 12.1 GB; 24 layers x 32 experts, 4 active, 3.6B active parameters.
-        m.total_gb = 12.1; m.shared_gb = 1.3; m.n_experts = 32; m.top_k = 4;
+        m.total_gb = 12.1; m.shared_gb = 1.3; m.n_experts = 32; m.top_k = 4; m.n_layers = 24;
         m.zipf_s = 0.5; m.kv_gb_per_seq = 0.1; capability = 0.75;
     } else if (name == "gpt-oss-120b") {
         // MXFP4 GGUF 63 GB; 36 layers x 128 experts, 4 active, 5.1B active parameters.
-        m.total_gb = 63.0; m.shared_gb = 3.2; m.n_experts = 128; m.top_k = 4;
+        m.total_gb = 63.0; m.shared_gb = 3.2; m.n_experts = 128; m.top_k = 4; m.n_layers = 36;
         m.zipf_s = 0.5; m.kv_gb_per_seq = 0.3; capability = 0.95;
     } else {
         throw std::invalid_argument("unknown MoE model preset: " + name);
@@ -207,13 +230,18 @@ LLM moe_model_preset(const std::string& name) {
 
 HostSpec host_preset(const std::string& name, Size tier) {
     HostSpec h;
-    // Effective VRAM weight-read rate scales with the card's memory bandwidth
-    // (3070 Ti 608 GB/s, 3090 936 GB/s; MEDIUM interpolated).
+    // Calibrated on the measurement host (tools/tiered/qwen3_30b_a3b_measurements.json,
+    // llm_tiered calibrate): Ryzen 9 3900X with dual-channel DDR4, an NVMe SSD, an RTX 3090
+    // on PCIe 4.0 x16 and an RTX 3070 Ti on PCIe 4.0 x4. The 3070 Ti was only measured
+    // with most experts in host memory, so its figure also absorbs the per-layer CPU-GPU
+    // hand-over over the narrow link; MEDIUM is the geometric mean of the two.
     switch (tier) {
-        case Size::SMALL: h.bw_vram_gbps = 290.0; break;
-        case Size::MEDIUM: h.bw_vram_gbps = 370.0; break;
-        case Size::LARGE: h.bw_vram_gbps = 450.0; break;
+        case Size::SMALL: h.bw_vram_gbps = 101.0; break;
+        case Size::MEDIUM: h.bw_vram_gbps = 203.0; break;
+        case Size::LARGE: h.bw_vram_gbps = 410.0; break;
     }
+    h.bw_ram_gbps = 25.0;
+    h.bw_ssd_gbps = 3.35;
     if (name == "none") {
         h.ram_gb = 0.0; h.ssd_gb = 0.0;
     } else if (name == "ram") {

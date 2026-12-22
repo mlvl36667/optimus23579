@@ -35,6 +35,9 @@ struct StepTimes {
     double vram = 0.0, ram = 0.0, ssd = 0.0, total = 0.0;
 };
 StepTimes tiered_step_times(const LLM& llm, const GPU& gpu, int batch);
+// The same for an explicit split of the expert bytes over the tiers.
+StepTimes tiered_step_times_at(const MoESpec& moe, const HostSpec& host, double f_vram, double f_ram,
+                               double f_ssd, int batch);
 double tiered_step_seconds(const LLM& llm, const GPU& gpu, int batch);
 
 // Power during a decode step (W): GPU and host baseline, GPU dynamic power in

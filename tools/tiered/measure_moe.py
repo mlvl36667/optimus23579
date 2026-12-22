@@ -73,8 +73,20 @@ def wrap(cmd, ssd_limit_gb):
     return cmd
 
 
-def run(cmd, gpu, max_seconds, ssd_limit_gb):
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu))
+def evict_from_page_cache(path):
+    """Drop the model file's clean pages from the page cache (needs no root), so the
+    pages read next are charged to the memory-limited scope and re-read from SSD."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
+
+
+def run(cmd, gpu, max_seconds, ssd_limit_gb, model=None):
+    if ssd_limit_gb and model:
+        evict_from_page_cache(model)
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), CUDA_DEVICE_ORDER="PCI_BUS_ID")  # same index as nvidia-smi
     full = wrap(cmd, ssd_limit_gb)
     with PowerSampler(gpu) as power:
         t0 = time.time()
@@ -106,7 +118,7 @@ def main():
              "-p", "0", "-n", str(args.tokens), "-r", "2", "-o", "jsonl"]
     if args.n_cpu_moe:
         bench += ["--n-cpu-moe", str(args.n_cpu_moe)]
-    proc, elapsed, power = run(bench, args.gpu, args.max_seconds, args.ssd_limit_gb)
+    proc, elapsed, power = run(bench, args.gpu, args.max_seconds, args.ssd_limit_gb, args.model)
     record["bench_cmd"] = shlex.join(bench)
     record["bench_seconds"] = elapsed
     record["bench_returncode"] = proc.returncode
@@ -125,7 +137,7 @@ def main():
               "-c", "4096", "-b", "512", "-ub", "512", "-npp", "16", "-ntg", str(args.tokens), "-npl", npl]
         if args.n_cpu_moe:
             bb += ["--n-cpu-moe", str(args.n_cpu_moe)]
-        proc, elapsed, power = run(bb, args.gpu, args.max_seconds, args.ssd_limit_gb)
+        proc, elapsed, power = run(bb, args.gpu, args.max_seconds, args.ssd_limit_gb, args.model)
         record["batched_cmd"] = shlex.join(bb)
         record["batched_seconds"] = elapsed
         record["batched_returncode"] = proc.returncode

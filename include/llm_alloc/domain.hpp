@@ -53,19 +53,30 @@ struct MoESpec {
     double shared_gb = 0.0;      // read for every token, kept in VRAM
     int n_experts = 1;           // experts per layer
     int top_k = 1;               // experts selected per token and layer
+    int n_layers = 1;            // transformer layers (the unit of Layer placement)
     double zipf_s = 0.0;         // routing skew: P(rank r) ~ r^-s (0 = uniform)
     double kv_gb_per_seq = 0.2;  // KV cache of one sequence at the working context
     double expert_gb() const { return total_gb > shared_gb ? total_gb - shared_gb : 0.0; }
 };
 
+// How the experts of every layer are spread over the tiers.
+//  Layer: whole layers go to one tier (llama.cpp --n-cpu-moe), so each tier
+//         holds a share of every layer's experts regardless of popularity.
+//  Hot:   the most popular experts sit nearest the GPU (needs routing statistics).
+enum class ExpertPlacement { Layer, Hot };
+
 // One node's memory hierarchy beyond the GPU's VRAM and its fixed placement:
-// the shared weights and a KV reserve live in VRAM, the hottest experts fill
-// the rest of VRAM, the next-hottest fill host RAM, and the remainder is read
+// the shared weights and a KV reserve live in VRAM, the first tier of experts
+// fills the rest of VRAM, the next fills host RAM, and the remainder is read
 // from SSD. Bandwidths are the effective rates a decode step sees per tier.
 struct HostSpec {
+    ExpertPlacement placement = ExpertPlacement::Layer;
+    double vram_fraction = -1.0;  // >= 0: fix the share of expert bytes in VRAM (else: as much as fits)
+    bool spill_to_ssd = false;    // with vram_fraction: the rest is read from SSD instead of RAM
     double ram_gb = 0.0;          // host RAM available for expert weights
     double ssd_gb = 0.0;          // SSD capacity available for expert weights
-    double bw_vram_gbps = 400.0;  // effective weight-read rate on the GPU
+    double bw_vram_gbps = 410.0;  // effective weight-read rate on the GPU
+    double batch_slowdown = 0.025;  // GPU step time grows as 1 + c * sqrt(batch - 1)
     double bw_ram_gbps = 40.0;    // effective rate for experts served from host RAM
     double bw_ssd_gbps = 3.0;     // effective rate for experts served from SSD
     double kv_reserve_gb = 2.0;   // VRAM reserved for KV cache
