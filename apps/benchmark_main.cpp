@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -68,6 +69,9 @@ struct Config {
     // mpc, evaluation only: it plans with simulator rollouts, nothing is trained).
     bool run_mpc = false;
     MpcOptions mpc_options;
+    // --split-rules: also evaluate AGF and EC on the fleet split into
+    // round(fleet_scale) parts of the unscaled size (SplitAllocator).
+    bool split_rules = false;
     // Checkpoint selection: every select_every training episodes, the greedy
     // policy is scored on validation_streams held-out streams and the best
     // checkpoint is kept for the final evaluation (0 = keep the last).
@@ -242,6 +246,37 @@ std::string run_benchmark(const std::string& name, Config cfg,
                 cfg.episodes, cfg.n_prompts, cfg.n_small, cfg.n_medium, cfg.n_large,
                 cfg.objective.c_str(), cfg.engine.c_str());
     std::printf("============================================================\n\n");
+
+    // LLM_DUMP_EVAL_STREAMS=DIR: write the evaluation prompts of the nominal
+    // and of every --eval-perturb load as DIR/<load>_<stream>.csv and return
+    // without training or evaluating (tools/fluid_bound.py reads them).
+    if (const char* dump = std::getenv("LLM_DUMP_EVAL_STREAMS")) {
+        std::vector<std::pair<std::string, std::optional<RateSchedule>>> loads{{"nominal", std::nullopt}};
+        if (workload().schedule)
+            for (const auto& [kind, value] : cfg.eval_perturb) {
+                char key[64];
+                std::snprintf(key, sizeof key, "%s:%g", kind.c_str(), value);
+                loads.emplace_back(key, perturb_schedule(*workload().schedule, kind, value));
+            }
+        std::filesystem::create_directories(dump);
+        for (const auto& [key, arrivals] : loads) {
+            workload().arrival_schedule = arrivals;
+            for (int stream = 0; stream < evaluation_streams; ++stream) {
+                PromptGenerator gen(0.5, 0.2, cfg.mean_interarrival, 256, first_evaluation_seed + stream, cfg.bursts);
+                const auto prompts = gen.generate(cfg.n_prompts);
+                std::ofstream f(std::string(dump) + "/" + key + "_" + std::to_string(stream) + ".csv");
+                f << "arrival_time,input_tokens,difficulty\n";
+                char line[96];
+                for (const auto& p : prompts) {
+                    std::snprintf(line, sizeof line, "%.17g,%d,%.17g\n", p.arrival_time, p.input_tokens, p.difficulty);
+                    f << line;
+                }
+            }
+        }
+        workload().arrival_schedule.reset();
+        std::printf("wrote %zu loads x %d evaluation streams to %s\n", loads.size(), evaluation_streams, dump);
+        return {};
+    }
 
     RewardWeights weights = RewardWeights::profile(cfg.objective);
     if (cfg.min_quality) weights.min_quality = *cfg.min_quality;
@@ -607,6 +642,12 @@ std::string run_benchmark(const std::string& name, Config cfg,
         heuristics.push_back(std::make_unique<EarliestCompletionAllocator>());
         heuristics.push_back(std::make_unique<ModelRuleAllocator>(ModelRule::smallest, GpuRule::adaptive,
                                                                   cfg.fixed_small_latency_target, 0.0));
+        if (cfg.split_rules) {
+            const int parts = std::max(1, static_cast<int>(std::lround(workload().fleet_scale)));
+            heuristics.push_back(std::make_unique<SplitAllocator>(
+                std::make_unique<ActiveGpuFirstAllocator>(cfg.fixed_small_latency_target), parts));
+            heuristics.push_back(std::make_unique<SplitAllocator>(std::make_unique<EarliestCompletionAllocator>(), parts));
+        }
     } else {
         heuristics = all_heuristic_allocators(cfg.seed);
     }
@@ -812,6 +853,8 @@ std::string run_benchmark(const std::string& name, Config cfg,
         for (size_t i = 0; i < names.size(); ++i) usage[names[i]] = mpc_learner->arm_decisions()[i];
         result["mpc"] = {{"arms", names}, {"period_s", o.period_s}, {"horizon_s", o.horizon_s},
                          {"tail_s", o.tail_s}, {"samples", o.samples}, {"forecast", o.forecast},
+                         {"level_spread", o.level_spread}, {"shifts_s", o.shifts_s}, {"risk", o.risk}, {"drain_s", o.drain_s},
+                         {"warm_levels", o.warm_levels}, {"warm_decisions", mpc_learner->warm_decisions()},
                          {"decisions", usage}, {"switches", mpc_learner->switches()},
                          {"planning_seconds", mpc_learner->planning_seconds()}};
     }
@@ -854,6 +897,7 @@ int main(int argc, char** argv) {
     std::vector<double> switch_leads{0.0, 5.0, 10.0};
     std::optional<double> beta_d_override, min_quality_override;
     bool mask_free_slot = false, hybrid_actions = false, gpu_features = false;
+    bool split_rules = false;
     std::optional<double> explore_agf, epsilon_min, miss_penalty_mwh, quality_penalty_mwh;
     std::optional<std::string> objective_override;
     DqnExtensions dqn_ext;
@@ -910,6 +954,7 @@ int main(int argc, char** argv) {
         else if (s == "--dqn-routing" && i + 1 < argc) routing_name = argv[++i];
         else if (s == "--record-trace") record_trace = true;
         else if (s == "--mask-free-slot") mask_free_slot = true;
+        else if (s == "--split-rules") split_rules = true;
         else if (s == "--hybrid-actions") hybrid_actions = true;
         else if (s == "--decision-credit") credit_options().decision_service = true;
         else if (s == "--gpu-features") gpu_features = true;
@@ -929,7 +974,7 @@ int main(int argc, char** argv) {
             std::string rest = learners_choice + ",";
             for (size_t pos; (pos = rest.find(',')) != std::string::npos; rest.erase(0, pos + 1)) {
                 const std::string part = rest.substr(0, pos);
-                if (part != "all" && part != "dqn" && part != "meta" && part != "switch" && part != "mpc") {
+                if (part != "all" && part != "dqn" && part != "meta" && part != "switch" && part != "mpc" && part != "none") {
                     std::fprintf(stderr, "--learners takes a comma list of all, dqn, meta, switch, mpc\n");
                     return 1;
                 }
@@ -1012,8 +1057,60 @@ int main(int argc, char** argv) {
             }
         } else if (s == "--mpc-forecast" && i + 1 < argc) {
             mpc_options.forecast = argv[++i];
-            if (mpc_options.forecast != "schedule" && mpc_options.forecast != "persistence") {
-                std::fprintf(stderr, "--mpc-forecast takes schedule or persistence\n");
+            if (mpc_options.forecast != "schedule" && mpc_options.forecast != "persistence" &&
+                mpc_options.forecast != "max") {
+                std::fprintf(stderr, "--mpc-forecast takes schedule, persistence or max\n");
+                return 1;
+            }
+        } else if (s == "--mpc-warm" && i + 1 < argc) {
+            mpc_options.warm_levels.clear();
+            std::stringstream list(argv[++i]);
+            std::string part;
+            while (std::getline(list, part, ',')) {
+                char* end = nullptr;
+                const long k = std::strtol(part.c_str(), &end, 10);
+                if (part.empty() || *end != '\0' || k < 0) {
+                    std::fprintf(stderr, "--mpc-warm takes a comma list of GPU counts >= 0, e.g. 0,2,5\n");
+                    return 1;
+                }
+                mpc_options.warm_levels.push_back(static_cast<int>(k));
+            }
+            if (mpc_options.warm_levels.empty()) {
+                std::fprintf(stderr, "--mpc-warm takes a comma list of GPU counts >= 0, e.g. 0,2,5\n");
+                return 1;
+            }
+        } else if (s == "--mpc-shifts" && i + 1 < argc) {
+            mpc_options.shifts_s.clear();
+            std::string rest = std::string(argv[++i]) + ",";
+            for (size_t pos; (pos = rest.find(',')) != std::string::npos; rest.erase(0, pos + 1)) {
+                if (pos == 0) continue;
+                char* end = nullptr;
+                const std::string part = rest.substr(0, pos);
+                const double v = std::strtod(part.c_str(), &end);
+                if (*end != '\0' || !std::isfinite(v)) {
+                    std::fprintf(stderr, "--mpc-shifts takes a comma list of seconds, e.g. -5,5\n");
+                    return 1;
+                }
+                mpc_options.shifts_s.push_back(v);
+            }
+        } else if (s == "--mpc-drain" && i + 1 < argc) {
+            char* end = nullptr;
+            mpc_options.drain_s = std::strtod(argv[++i], &end);
+            if (*end != '\0' || !(mpc_options.drain_s >= 0.0)) {
+                std::fprintf(stderr, "--mpc-drain takes a number of seconds >= 0\n");
+                return 1;
+            }
+        } else if (s == "--mpc-level-spread" && i + 1 < argc) {
+            char* end = nullptr;
+            mpc_options.level_spread = std::strtod(argv[++i], &end);
+            if (*end != '\0' || !(mpc_options.level_spread >= 0.0 && mpc_options.level_spread < 1.0)) {
+                std::fprintf(stderr, "--mpc-level-spread takes a number in [0, 1)\n");
+                return 1;
+            }
+        } else if (s == "--mpc-risk" && i + 1 < argc) {
+            mpc_options.risk = argv[++i];
+            if (mpc_options.risk != "mean" && mpc_options.risk != "max") {
+                std::fprintf(stderr, "--mpc-risk takes mean or max\n");
                 return 1;
             }
         } else if (s == "--meta-forecast" && i + 1 < argc) {
@@ -1173,6 +1270,7 @@ int main(int argc, char** argv) {
         cfg.dqn_ext = dqn_ext;
         cfg.switch_leads = switch_leads;
         cfg.mask_free_slot = mask_free_slot;
+        cfg.split_rules = split_rules;
         cfg.hybrid_actions = hybrid_actions;
         cfg.gpu_features = gpu_features;
         cfg.explore_agf = explore_agf.value_or(0.0);

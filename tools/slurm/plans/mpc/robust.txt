@@ -1,0 +1,48 @@
+55 42 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 43 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 44 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 42 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 43 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 44 --fleet-scale 1 --rate-schedule 10:15,30:15,60:15,100:15,150:15,200:15,100:15,30:15 --n-prompts 10200 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 42 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 43 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 44 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 42 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 43 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 44 --fleet-scale 1 --rate-schedule 20:55,300:5 --n-prompts 5200 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 42 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 43 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 44 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 42 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 43 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 44 --fleet-scale 1 --rate-schedule 10:20,25:20,50:20,90:20,50:20,25:20 --n-prompts 5000 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 42 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 43 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 44 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.2 --mpc-risk mean
+55 42 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 43 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 44 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast schedule --mpc-samples 3 --mpc-level-spread 0.3 --mpc-risk max
+55 42 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 43 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4
+55 44 --fleet-scale 1 --rate-schedule 15:60,150:60 --n-prompts 9900 --mpc-horizon 20 --mpc-forecast max --mpc-samples 4

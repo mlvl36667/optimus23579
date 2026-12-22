@@ -93,6 +93,25 @@ private:
     double latency_target_s_;
 };
 
+// Splits the fleet into `groups` equal parts (the j-th GPU of every memory
+// tier joins part j mod groups) and sends every prompt to a part drawn by a
+// hash of its id; the inner rule then sees only the GPUs of that part. With
+// groups = K on a fleet scaled by K, every part receives the load of the
+// unscaled fleet (a random thinning of the arrivals).
+class SplitAllocator : public Allocator {
+public:
+    SplitAllocator(std::unique_ptr<Allocator> inner, int groups);
+    std::optional<AllocationDecision> allocate(
+        const Prompt&, std::vector<GPU>&, const std::vector<LLM>&, double,
+        const EnvObservation*) override;
+    std::string name() const override { return inner_->name() + "_split"; }
+    bool needs_queue_details() const override { return inner_->needs_queue_details(); }
+    void reset_for_episode() override { inner_->reset_for_episode(); }
+private:
+    std::unique_ptr<Allocator> inner_;
+    int groups_;
+};
+
 class EarliestCompletionAllocator : public Allocator {
 public:
     std::optional<AllocationDecision> allocate(

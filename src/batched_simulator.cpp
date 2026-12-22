@@ -89,7 +89,8 @@ public:
     Engine(const Engine& other)
         : SimulationFork(), owned_(*other.gpus_), gpus_(&owned_), llm_pool_(other.llm_pool_),
           cfg_(other.cfg_), states(other.states), t(other.t), active_energy(other.active_energy),
-          idle_energy(other.idle_energy), sleep_energy(other.sleep_energy), wake_energy(other.wake_energy) {
+          idle_energy(other.idle_energy), sleep_energy(other.sleep_energy), wake_energy(other.wake_energy),
+          warm_floor(other.warm_floor) {
         cfg_.record_wake_events = false;
         for (auto& kv : states) {
             auto it = std::find_if(owned_.begin(), owned_.end(), [&](const GPU& g) { return g.id == kv.first; });
@@ -151,6 +152,7 @@ public:
     // Steps 2-5 of a tick: wake-ups complete, admission, one decode step,
     // power states and the attribution of overhead energy.
     void physics_tick() {
+        keep_warm();
         // 2) Transition waking GPUs to idle once cold start completes
         if (cfg_.power_management) {
             for (auto& kv : states) {
@@ -215,7 +217,7 @@ public:
     }
 
     double rollout(Allocator& arm, const std::vector<Prompt>& future, double horizon_s,
-                   double tail_s) const override {
+                   double tail_s, double drain_s) const override {
         Engine sim(*this);
         const auto& w = cfg_.reward_weights;
         const double miss = w.deadline_s > 0.0 ? w.deadline_miss_penalty : 0.0;
@@ -227,7 +229,7 @@ public:
         auto latency_cost = [&](double latency) {
             return w.latency * latency + (w.deadline_s > 0.0 && latency > w.deadline_s ? miss : 0.0);
         };
-        while (sim.t < end - 1e-9) {
+        while (sim.t < end - 1e-9 || (sim.t < end + drain_s - 1e-9 && !sim.all_empty())) {
             while (next < future.size() && future[next].arrival_time <= sim.t && sim.t < arrivals_end) {
                 const Prompt& prompt = future[next++];
                 EnvObservation env = sim.observe(queue_details);
@@ -242,16 +244,18 @@ public:
                     w.min_quality_penalty * std::max(0.0, w.min_quality - quality);
                 sim.place(prompt, *decision->gpu, decision->llm, 0);
             }
+            sim.warm_floor = arm.warm_floor();
             sim.physics_tick();
             sim.finish([&](const Sequence& seq, GPU&, double end_time) {
                 cost += latency_cost(end_time - seq.prompt.arrival_time);
             });
             sim.t += cfg_.dt;
         }
+        const double stop = drain_s > 0.0 ? sim.t : end;
         for (const auto& kv : sim.states) {
             for (const auto* queue : {&kv.second.active, &kv.second.waiting})
                 for (const Sequence& seq : *queue)
-                    if (w.deadline_s > 0.0 && end - seq.prompt.arrival_time > w.deadline_s) cost += miss;
+                    if (w.deadline_s > 0.0 && stop - seq.prompt.arrival_time > w.deadline_s) cost += miss;
         }
         return cost + w.energy * (sim.fleet_energy() - energy_start);
     }
@@ -269,8 +273,33 @@ public:
     double t = 0.0;
     double active_energy = 0.0, idle_energy = 0.0, sleep_energy = 0.0, wake_energy = 0.0;
     std::vector<WakeEvent> wake_events;
+    int warm_floor = 0;  // keep at least this many GPUs out of sleep
 
 private:
+    int awake_count() const {
+        int n = 0;
+        for (const auto& kv : states) n += kv.second.power_state != "sleep";
+        return n;
+    }
+
+    // Warm reserve: wake sleeping GPUs (largest memory first) until
+    // warm_floor GPUs are out of sleep.
+    void keep_warm() {
+        if (!cfg_.power_management || warm_floor <= 0) return;
+        int awake = awake_count();
+        if (awake >= warm_floor) return;
+        std::vector<GPUState*> asleep;
+        for (auto& kv : states)
+            if (kv.second.power_state == "sleep") asleep.push_back(&kv.second);
+        std::stable_sort(asleep.begin(), asleep.end(),
+                         [](const GPUState* a, const GPUState* b) { return a->gpu->vram > b->gpu->vram; });
+        for (GPUState* st : asleep) {
+            if (awake >= warm_floor) break;
+            begin_wake(*st);
+            ++awake;
+        }
+    }
+
     void begin_wake(GPUState& st) {
         st.power_state = "waking";
         st.wake_ready_at = t + st.gpu->wake_up_latency();
@@ -327,7 +356,7 @@ private:
         }
         st.energy += st.gpu->idle_power() * cfg_.dt;
         idle_energy += st.gpu->idle_power() * cfg_.dt;
-        if (t - st.idle_since >= cfg_.sleep_timeout) {
+        if (t - st.idle_since >= cfg_.sleep_timeout && (warm_floor <= 0 || awake_count() > warm_floor)) {
             st.power_state = "sleep";
             st.loaded_llm.reset();
         }
@@ -561,6 +590,7 @@ std::vector<JobResult> BatchedSimulator::run(Allocator& allocator,
         }
 
         // 2)-5) Wake-ups, admission, decode step, power states
+        engine.warm_floor = allocator.warm_floor();
         engine.physics_tick();
         engine.finish(on_finished);
 

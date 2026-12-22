@@ -20,10 +20,12 @@ PERTURB=$(python3 -c "import sys; sys.path.insert(0, 'tools/slurm'); import gene
 N=$(wc -l < "${PLAN}")
 mkdir -p "${OUT}" logs
 cp "${PLAN}" "${OUT}/tasks.txt"
+# LEARNERS=none MORE_ARGS=--split-rules NO_PERTURB=1 gives the heuristics-only split runs.
+[ -n "${NO_PERTURB:-}" ] && PERTURB_ARGS="" || PERTURB_ARGS="--eval-perturb ${PERTURB}"
 export EXTRA_ARGS="--objective slo --episodes 40 --decision-credit --request-energy --gpu-features \
---hybrid-actions --meta --learners mpc --mpc-samples 4 --eval-perturb ${PERTURB}"
+--hybrid-actions --meta --learners ${LEARNERS:-mpc} --mpc-samples 4 ${PERTURB_ARGS} ${MORE_ARGS:-}"
 export STREAM_S=10
 # shellcheck disable=SC2086  # SITE is a list of flags
-sbatch --parsable ${SITE} --mem="${MEM:-600M}" --job-name="mpc" --array="0-$((N - 1))%${SLOTS}" \
+sbatch --parsable ${SITE} --mem="${MEM:-600M}" --job-name="${JOB:-mpc}" --array="0-$((N - 1))%${SLOTS}" \
   --export=ALL,TASKS="${OUT}/tasks.txt",OUT="${OUT}",BIN="${BIN}",CONFIG=fixed_small_routing_heavy \
   tools/slurm/load_sweep.sbatch

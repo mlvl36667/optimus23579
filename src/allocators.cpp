@@ -413,6 +413,33 @@ std::optional<AllocationDecision> ActiveGpuFirstAllocator::allocate(
     return AllocationDecision(&gpus[choice->index], pool.front());
 }
 
+SplitAllocator::SplitAllocator(std::unique_ptr<Allocator> inner, int groups)
+    : inner_(std::move(inner)), groups_(groups) {
+    if (!inner_ || groups_ < 1) throw std::invalid_argument("SplitAllocator needs a rule and groups >= 1");
+}
+
+std::optional<AllocationDecision> SplitAllocator::allocate(
+    const Prompt& prompt, std::vector<GPU>& gpus, const std::vector<LLM>& pool,
+    double current_time, const EnvObservation* env) {
+    if (groups_ == 1 || !env) return inner_->allocate(prompt, gpus, pool, current_time, env);
+    uint64_t z = static_cast<uint64_t>(static_cast<uint32_t>(prompt.id)) + 0x9E3779B97F4A7C15ull;  // splitmix64
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    const int group = static_cast<int>(z % static_cast<uint64_t>(groups_));
+    EnvObservation part;
+    part.time = env->time;
+    part.remaining_arrivals = env->remaining_arrivals;
+    part.fork = env->fork;
+    std::map<Size, int> seen;
+    for (const GPU& gpu : gpus) {
+        const int rank = seen[gpu.vram]++;
+        if (rank % groups_ != group) continue;
+        if (const GPUObservation* state = env->get(gpu.id)) part.gpus.emplace(gpu.id, *state);
+    }
+    return inner_->allocate(prompt, gpus, pool, current_time, &part);
+}
+
 ModelRuleAllocator::ModelRuleAllocator(ModelRule model_rule, GpuRule gpu_rule,
                                        double latency_target_s, double min_quality)
     : model_rule_(model_rule), gpu_rule_(gpu_rule),

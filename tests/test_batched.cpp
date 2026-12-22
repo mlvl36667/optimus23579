@@ -1407,6 +1407,147 @@ TEST(mpc_with_one_arm_reproduces_that_heuristic) {
     CHECK(mpc.arm_decisions().at(0) > 0);
 }
 
+TEST(mpc_robust_options_keep_a_single_arm_exact_and_reject_bad_values) {
+    workload().schedule = RateSchedule::parse("10:20,60:10");
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    PromptGenerator gen(0.5, 0.2, 1.0, 256, 5);
+    const auto prompts = gen.generate(600);
+    auto one_arm = [] {
+        std::vector<std::unique_ptr<Allocator>> arms;
+        arms.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        return arms;
+    };
+    ActiveGpuFirstAllocator agf(3.0);
+    BatchedSimulator s1(create_gpu_pool(2, 2, 1), pool);
+    const auto r1 = s1.run(agf, prompts);
+    double e1 = 0.0;
+    for (const auto& r : r1) e1 += r.energy;
+    for (const std::string forecast : {"schedule", "max"}) {
+        MpcOptions options;
+        options.forecast = forecast;
+        options.horizon_s = 4.0;
+        options.samples = 3;
+        options.level_spread = 0.2;
+        options.risk = "max";
+        MpcAllocator mpc(one_arm, options, 1);
+        mpc.reset_for_episode();
+        BatchedSimulator s2(create_gpu_pool(2, 2, 1), pool);
+        const auto r2 = s2.run(mpc, prompts);
+        double e2 = 0.0;
+        for (const auto& r : r2) e2 += r.energy;
+        CHECK(r1.size() == r2.size());
+        CHECK(e1 == e2);
+    }
+    workload().schedule.reset();
+    auto rejects = [&](MpcOptions o) {
+        try { MpcAllocator m(one_arm, o, 1); } catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    MpcOptions bad_spread; bad_spread.level_spread = 1.0;
+    MpcOptions bad_risk; bad_risk.risk = "median";
+    MpcOptions bad_forecast; bad_forecast.forecast = "oracle";
+    CHECK(rejects(bad_spread));
+    CHECK(rejects(bad_risk));
+    CHECK(rejects(bad_forecast));
+}
+
+TEST(warm_floor_keeps_gpus_out_of_sleep_and_wakes_them_ahead) {
+    // Sparse traffic: plain AGF lets idle GPUs sleep; a warm floor of 3 keeps
+    // three GPUs up (more idle, less sleep energy) and wakes them at the start.
+    struct Warm : ActiveGpuFirstAllocator {
+        int k;
+        explicit Warm(int floor) : ActiveGpuFirstAllocator(3.0), k(floor) {}
+        int warm_floor() const override { return k; }
+    };
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    PromptGenerator gen(0.5, 0.2, 4.0, 256, 11);
+    const auto prompts = gen.generate(60);  // about 4 minutes, one request per 4 s
+    Warm none(0), three(3), all(5);
+    BatchedSimulator a(create_gpu_pool(2, 2, 1), pool), b(create_gpu_pool(2, 2, 1), pool),
+        c(create_gpu_pool(2, 2, 1), pool);
+    ActiveGpuFirstAllocator plain(3.0);
+    BatchedSimulator d(create_gpu_pool(2, 2, 1), pool);
+    const auto ra = a.run(none, prompts), rb = b.run(three, prompts), rc = c.run(all, prompts),
+        rd = d.run(plain, prompts);
+    CHECK(ra.size() == rd.size());
+    double ea = 0.0, ed = 0.0;
+    for (const auto& r : ra) ea += r.energy;
+    for (const auto& r : rd) ed += r.energy;
+    CHECK(ea == ed);                          // floor 0 is the plain engine
+    CHECK(b.sleep_energy < a.sleep_energy);   // fewer GPUs asleep
+    CHECK(b.idle_energy > a.idle_energy);
+    CHECK(c.sleep_energy < b.sleep_energy);
+    CHECK(rb.size() == prompts.size() && rc.size() == prompts.size());
+}
+
+TEST(mpc_chooses_a_warm_reserve_when_offered) {
+    workload().schedule = RateSchedule::parse("10:20,200:10");
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    PromptGenerator gen(0.5, 0.2, 1.0, 256, 3);
+    const auto prompts = gen.generate(2500);
+    MpcOptions options;
+    options.horizon_s = 10.0;
+    options.samples = 1;
+    options.warm_levels = {0, 5};
+    auto arms = [] {
+        std::vector<std::unique_ptr<Allocator>> a;
+        a.push_back(std::make_unique<ActiveGpuFirstAllocator>(3.0));
+        return a;
+    };
+    MpcAllocator mpc(arms, options, 2);
+    mpc.reset_for_episode();
+    RewardWeights w = RewardWeights::profile("energy");
+    w.deadline_s = 3.0;
+    w.deadline_miss_penalty = 108.0;
+    BatchedSimulator sim(create_gpu_pool(2, 2, 1), pool, BatchedConfig{w});
+    const auto results = sim.run(mpc, prompts);
+    workload().schedule.reset();
+    CHECK(results.size() + static_cast<size_t>(sim.dropped) == prompts.size());
+    CHECK(mpc.warm_decisions().size() == 2);
+    CHECK(mpc.warm_decisions().at(0) + mpc.warm_decisions().at(1) == mpc.arm_decisions().at(0));
+    bool rejected = false;
+    MpcOptions bad;
+    bad.warm_levels = {};
+    try { MpcAllocator m(arms, bad, 1); } catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected);
+}
+
+TEST(fork_drain_charges_the_backlog_left_at_the_end) {
+    // A burst on one GPU: without draining, requests still queued at the end
+    // but not yet past their deadline cost nothing; draining charges them.
+    const std::vector<LLM> pool{default_llm_pool().front()};
+    PromptGenerator gen(0.5, 0.2, 0.005, 256, 9);
+    const auto prompts = gen.generate(400);
+    struct Probe : Allocator {
+        ActiveGpuFirstAllocator agf{3.0};
+        std::vector<Prompt> burst;
+        double plain = -1.0, drained = -1.0, drained_twice = -1.0;
+        std::optional<AllocationDecision> allocate(const Prompt& p, std::vector<GPU>& gpus,
+                                                   const std::vector<LLM>& pool, double t,
+                                                   const EnvObservation* env) override {
+            if (plain < 0.0 && env && env->fork && p.id >= 100) {
+                burst.assign(1, p);
+                for (int i = 1; i < 300; ++i) { Prompt q = p; q.id = -i; q.arrival_time = p.arrival_time + 0.001 * i; burst.push_back(q); }
+                ActiveGpuFirstAllocator a1(3.0), a2(3.0), a3(3.0);
+                plain = env->fork->rollout(a1, burst, 0.5, 0.0);
+                drained = env->fork->rollout(a2, burst, 0.5, 0.0, 120.0);
+                drained_twice = env->fork->rollout(a3, burst, 0.5, 0.0, 120.0);
+            }
+            return agf.allocate(p, gpus, pool, t, env);
+        }
+        std::string name() const override { return "drain_probe"; }
+        bool needs_fork() const override { return true; }
+    } probe;
+    RewardWeights w = RewardWeights::profile("energy");
+    w.deadline_s = 3.0;
+    w.deadline_miss_penalty = 108.0;
+    BatchedSimulator sim(create_gpu_pool(1, 0, 0), pool, BatchedConfig{w});
+    (void)sim.run(probe, prompts);
+    CHECK(probe.plain > 0.0);
+    CHECK(probe.drained > probe.plain + 108.0);  // at least one more charged miss
+    CHECK(probe.drained == probe.drained_twice);
+}
+
 TEST(mpc_plans_with_the_schedule_and_picks_among_arms) {
     // Calm, then a long peak that one consolidated GPU cannot carry: with the
     // schedule forecast the planner must use both arms at some point.

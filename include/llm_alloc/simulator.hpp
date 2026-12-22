@@ -49,7 +49,9 @@ class Allocator;
 // planners that look ahead (model predictive control). rollout() copies the
 // state, lets `arm` route the given future arrivals (sorted by arrival time,
 // none before the current time) for horizon_s seconds, then lets the fleet
-// work for tail_s more seconds without new arrivals, and returns the cost of
+// work for tail_s more seconds without new arrivals (and, with drain_s > 0,
+// on until the queues are empty or drain_s more seconds have passed, so a
+// backlog built in the horizon pays its real lateness), and returns the cost of
 // that stretch in the units of the reward (negated): weighted fleet energy,
 // plus the latency and deadline costs of requests that finish, plus the
 // quality costs of the routed arrivals, plus a missed deadline for every
@@ -59,7 +61,7 @@ class SimulationFork {
 public:
     virtual ~SimulationFork() = default;
     virtual double rollout(Allocator& arm, const std::vector<Prompt>& future,
-                           double horizon_s, double tail_s) const = 0;
+                           double horizon_s, double tail_s, double drain_s = 0.0) const = 0;
 };
 
 struct EnvObservation {
@@ -99,6 +101,10 @@ public:
     virtual bool needs_queue_details() const { return false; }
     // Planners that simulate ahead get EnvObservation::fork.
     virtual bool needs_fork() const { return false; }
+    // Warm reserve asked of the batched engine: keep at least this many GPUs
+    // out of sleep (waking sleeping ones, largest first, if fewer are up).
+    // Read every tick; 0 leaves power management unchanged.
+    virtual int warm_floor() const { return 0; }
 
     // --- optional learner hooks (default no-ops) ---
     virtual bool is_learner() const { return false; }
