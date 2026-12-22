@@ -167,9 +167,12 @@ without a `HostSpec` and models without a `MoESpec` behave exactly as before.
   --rate 2 --target 10 --json fleet.json
 ```
 
-Model presets: `qwen3-30b-a3b`, `gpt-oss-20b`, `gpt-oss-120b`. Prices in
-`llm_tiered fleet` are assumptions. The measurement script is
-[`tools/tiered/measure_moe.py`](tools/tiered/measure_moe.py).
+Model presets: `qwen3-30b-a3b`, `gpt-oss-20b`, `gpt-oss-120b`. The bandwidths
+and routing skew are calibrated on measured llama.cpp runs
+([`tools/tiered/measure_moe.py`](tools/tiered/measure_moe.py),
+`llm_tiered calibrate`); measurements, fit errors and first simulator results
+are in [`experiments/tiered/RESULTS.md`](experiments/tiered/RESULTS.md). Prices
+in `llm_tiered fleet` are assumptions. `gpt-oss-20b` is not measured.
 
 Not modelled: prompt prefill (all experts are touched once per layer, which
 is slow from SSD), correlated routing between tokens of one sequence, and
