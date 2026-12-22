@@ -56,6 +56,11 @@ struct MoESpec {
     int n_layers = 1;            // transformer layers (the unit of Layer placement)
     double zipf_s = 0.0;         // routing skew: P(rank r) ~ r^-s (0 = uniform)
     double kv_gb_per_seq = 0.2;  // KV cache of one sequence at the working context
+    // Kernel efficiency of this model relative to the node's bandwidths (which are
+    // calibrated on Qwen3-30B-A3B Q4_K_M): quantisation format and kernels change
+    // how much of the memory bandwidth a decode step reaches on the GPU and the CPU.
+    double vram_scale = 1.0;
+    double ram_scale = 1.0;
     double expert_gb() const { return total_gb > shared_gb ? total_gb - shared_gb : 0.0; }
 };
 
