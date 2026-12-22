@@ -145,8 +145,8 @@ StepTimes tiered_step_times_at(const MoESpec& m, const HostSpec& h, double f_vra
         }
     }
     const double penalty = 1.0 + h.batch_slowdown * std::sqrt(static_cast<double>(b - 1));
-    t.vram = (m.shared_gb + per_expert_gb * u_v) / h.bw_vram_gbps * penalty;
-    t.ram = per_expert_gb * u_r / h.bw_ram_gbps;
+    t.vram = (m.shared_gb + per_expert_gb * u_v) / (h.bw_vram_gbps * m.vram_scale) * penalty;
+    t.ram = per_expert_gb * u_r / (h.bw_ram_gbps * m.ram_scale);
     t.ssd = per_expert_gb * u_s / h.bw_ssd_gbps;
     const double sum = t.vram + t.ram + t.ssd;
     const double longest = std::max({t.vram, t.ram, t.ssd});
@@ -206,11 +206,13 @@ LLM moe_model_preset(const std::string& name) {
     } else if (name == "gpt-oss-20b") {
         // MXFP4 GGUF 12.1 GB; 24 layers x 32 experts, 4 active, 3.6B active parameters.
         m.total_gb = 12.1; m.shared_gb = 1.3; m.n_experts = 32; m.top_k = 4; m.n_layers = 24;
-        m.zipf_s = 1.06; m.kv_gb_per_seq = 0.025; capability = 0.75;  // zipf_s: as qwen3 (not measured)
+        m.zipf_s = 1.07; m.kv_gb_per_seq = 0.025; capability = 0.75;
+        m.vram_scale = 2.17; m.ram_scale = 1.07;  // not measured: same format and kernels as gpt-oss-120b
     } else if (name == "gpt-oss-120b") {
         // MXFP4 GGUF 63 GB; 36 layers x 128 experts, 4 active, 5.1B active parameters.
         m.total_gb = 63.0; m.shared_gb = 3.2; m.n_experts = 128; m.top_k = 4; m.n_layers = 36;
-        m.zipf_s = 1.06; m.kv_gb_per_seq = 0.04; capability = 0.95;  // zipf_s: as qwen3 (not measured)
+        m.zipf_s = 1.07; m.kv_gb_per_seq = 0.04; capability = 0.95;
+        m.vram_scale = 2.17; m.ram_scale = 1.07;  // fitted on the measured runs (llm_tiered calibrate --relative)
     } else {
         throw std::invalid_argument("unknown MoE model preset: " + name);
     }

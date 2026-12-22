@@ -7,6 +7,7 @@ Tables written to --outdir:
   node_curves.csv   decode speed and energy per token for node types, placements and batch sizes
   load_sweep.csv    one node serving a Poisson stream at several arrival rates
   ram_sweep.csv     decode speed against host RAM, the rest of the experts on SSD
+  zipf_sweep.csv    decode speed against the routing skew (the one parameter that is not measured directly)
 """
 import argparse
 import csv
@@ -99,6 +100,21 @@ def main():
                              "f_ram": node["f_ram"], "f_ssd": node["f_ssd"], "tokens_per_s_b1": pt["tokens_per_s"],
                              "joules_per_token_b1": pt["joules_per_token"]})
     write(os.path.join(args.outdir, "ram_sweep.csv"), rows)
+
+    rows = []
+    for zipf in (0.0, 0.5, 0.8, 1.06, 1.3, 1.6):
+        for placement in ("layer", "hot"):
+            out = run_json(args.bin, ["curves", "--nodes", "SMALL:ram_ssd,SMALL:ssd,LARGE:ram_ssd", "--placement", placement,
+                                      "--model", args.model, "--ram-gb", str(args.ram_gb), "--zipf", str(zipf)])
+            for node in out:
+                if not node["fits"]:
+                    continue
+                for pt in node["curve"]:
+                    if pt["batch"] in (1, 8):
+                        rows.append({"tier": node["tier"], "host": node["host"], "zipf_s": zipf, "placement": placement,
+                                     "batch": pt["batch"], "tokens_per_s": pt["tokens_per_s"],
+                                     "joules_per_token": pt["joules_per_token"]})
+    write(os.path.join(args.outdir, "zipf_sweep.csv"), rows)
 
 
 if __name__ == "__main__":

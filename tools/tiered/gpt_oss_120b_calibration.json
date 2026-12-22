@@ -1,0 +1,226 @@
+{
+  "model": "gpt-oss-120b",
+  "params": {
+    "batch_slowdown": 0.025,
+    "bw_ram_gbps": 25.0,
+    "bw_ssd_gbps": 3.35,
+    "bw_vram_large_gbps": 410.0,
+    "bw_vram_small_gbps": 101.0,
+    "cache_overhead_gb": 3.7251900000000004,
+    "ram_scale": 1.073045153582236,
+    "vram_scale": 2.171690699216034,
+    "zipf_s": 1.069765625
+  },
+  "points": [
+    {
+      "batch": 1,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 10.638565,
+      "predicted_tokens_per_s": 13.650856162067925,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 2,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 17.38,
+      "predicted_tokens_per_s": 16.16202093481986,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 4,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 22.99,
+      "predicted_tokens_per_s": 19.31299488669471,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 8,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 24.310000000000002,
+      "predicted_tokens_per_s": 23.429349401789924,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 16,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 25.17,
+      "predicted_tokens_per_s": 29.234873769567567,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 1,
+      "f_cpu": 0.8333333333333334,
+      "gpu": "3090",
+      "measured_tokens_per_s": 15.263283,
+      "predicted_tokens_per_s": 16.13032865751883,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 2,
+      "f_cpu": 0.8333333333333334,
+      "gpu": "3090",
+      "measured_tokens_per_s": 20.89,
+      "predicted_tokens_per_s": 19.165471080772736,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 4,
+      "f_cpu": 0.8333333333333334,
+      "gpu": "3090",
+      "measured_tokens_per_s": 25.44,
+      "predicted_tokens_per_s": 22.950824235615205,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 8,
+      "f_cpu": 0.8333333333333334,
+      "gpu": "3090",
+      "measured_tokens_per_s": 28.270000000000003,
+      "predicted_tokens_per_s": 27.87558764217833,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 16,
+      "f_cpu": 0.8333333333333334,
+      "gpu": "3090",
+      "measured_tokens_per_s": 29.75,
+      "predicted_tokens_per_s": 34.80335126965406,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 1,
+      "f_cpu": 0.7222222222222222,
+      "gpu": "3090",
+      "measured_tokens_per_s": 16.979988,
+      "predicted_tokens_per_s": 18.35265041148849,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 2,
+      "f_cpu": 0.7222222222222222,
+      "gpu": "3090",
+      "measured_tokens_per_s": 23.54,
+      "predicted_tokens_per_s": 21.875625119134067,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 4,
+      "f_cpu": 0.7222222222222222,
+      "gpu": "3090",
+      "measured_tokens_per_s": 29.650000000000002,
+      "predicted_tokens_per_s": 26.24674610416599,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 8,
+      "f_cpu": 0.7222222222222222,
+      "gpu": "3090",
+      "measured_tokens_per_s": 31.75,
+      "predicted_tokens_per_s": 31.913061364352508,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 16,
+      "f_cpu": 0.7222222222222222,
+      "gpu": "3090",
+      "measured_tokens_per_s": 34.33,
+      "predicted_tokens_per_s": 39.86558413676928,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 1,
+      "f_cpu": 1.0,
+      "gpu": "3070ti",
+      "measured_tokens_per_s": 11.844621,
+      "predicted_tokens_per_s": 11.869333043977766,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 1,
+      "f_cpu": 0.9444444444444444,
+      "gpu": "3070ti",
+      "measured_tokens_per_s": 12.735932,
+      "predicted_tokens_per_s": 12.367976423129575,
+      "ssd_limit_gb": 0.0
+    },
+    {
+      "batch": 1,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 3.628054,
+      "predicted_tokens_per_s": 2.5257796354207076,
+      "ssd_limit_gb": 24.0
+    },
+    {
+      "batch": 2,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 9.36,
+      "predicted_tokens_per_s": 2.9417765174226,
+      "ssd_limit_gb": 24.0
+    },
+    {
+      "batch": 4,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 11.49,
+      "predicted_tokens_per_s": 3.4810758111487665,
+      "ssd_limit_gb": 24.0
+    },
+    {
+      "batch": 1,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 5.268589,
+      "predicted_tokens_per_s": 3.7692869052496207,
+      "ssd_limit_gb": 40.0
+    },
+    {
+      "batch": 2,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 12.96,
+      "predicted_tokens_per_s": 4.398085377396465,
+      "ssd_limit_gb": 40.0
+    },
+    {
+      "batch": 4,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 17.47,
+      "predicted_tokens_per_s": 5.209950697037464,
+      "ssd_limit_gb": 40.0
+    },
+    {
+      "batch": 1,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 1.747705,
+      "predicted_tokens_per_s": 7.424622381956726,
+      "ssd_limit_gb": 56.0
+    },
+    {
+      "batch": 2,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 4.47,
+      "predicted_tokens_per_s": 8.70983910014287,
+      "ssd_limit_gb": 56.0
+    },
+    {
+      "batch": 4,
+      "f_cpu": 1.0,
+      "gpu": "3090",
+      "measured_tokens_per_s": 8.85,
+      "predicted_tokens_per_s": 10.35054432815284,
+      "ssd_limit_gb": 56.0
+    }
+  ],
+  "rms_log_error_ram_vram": 0.11298055676282757,
+  "rms_log_error_ssd": 0.9546707807463153
+}
