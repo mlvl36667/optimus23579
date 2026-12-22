@@ -202,15 +202,15 @@ LLM moe_model_preset(const std::string& name) {
     if (name == "qwen3-30b-a3b") {
         // Q4_K_M GGUF 18.6 GB; 48 layers x 128 experts, 8 active, 3.3B active parameters.
         m.total_gb = 18.6; m.shared_gb = 1.1; m.n_experts = 128; m.top_k = 8; m.n_layers = 48;
-        m.zipf_s = 1.06; m.kv_gb_per_seq = 0.4; capability = 0.80;  // zipf_s fitted
+        m.zipf_s = 1.06; m.kv_gb_per_seq = 0.05; capability = 0.80;  // zipf_s fitted; KV: 512-token context x 98 KB
     } else if (name == "gpt-oss-20b") {
         // MXFP4 GGUF 12.1 GB; 24 layers x 32 experts, 4 active, 3.6B active parameters.
         m.total_gb = 12.1; m.shared_gb = 1.3; m.n_experts = 32; m.top_k = 4; m.n_layers = 24;
-        m.zipf_s = 0.5; m.kv_gb_per_seq = 0.1; capability = 0.75;
+        m.zipf_s = 1.06; m.kv_gb_per_seq = 0.025; capability = 0.75;  // zipf_s: as qwen3 (not measured)
     } else if (name == "gpt-oss-120b") {
         // MXFP4 GGUF 63 GB; 36 layers x 128 experts, 4 active, 5.1B active parameters.
         m.total_gb = 63.0; m.shared_gb = 3.2; m.n_experts = 128; m.top_k = 4; m.n_layers = 36;
-        m.zipf_s = 0.5; m.kv_gb_per_seq = 0.3; capability = 0.95;
+        m.zipf_s = 1.06; m.kv_gb_per_seq = 0.04; capability = 0.95;  // zipf_s: as qwen3 (not measured)
     } else {
         throw std::invalid_argument("unknown MoE model preset: " + name);
     }
@@ -242,7 +242,7 @@ HostSpec host_preset(const std::string& name, Size tier) {
     }
     h.bw_ram_gbps = 25.0;
     h.bw_ssd_gbps = 3.35;
-    if (name == "none") {
+    if (name == "none" || name == "vram") {
         h.ram_gb = 0.0; h.ssd_gb = 0.0;
     } else if (name == "ram") {
         h.ram_gb = 96.0; h.ssd_gb = 0.0;

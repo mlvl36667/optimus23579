@@ -72,8 +72,8 @@ std::vector<GPU> build_fleet(const std::vector<NodeType>& nodes) {
     int id = 0;
     for (const NodeType& n : nodes) {
         for (int i = 0; i < n.count; ++i) {
-            if (n.host == "none") gpus.emplace_back(id++, n.tier);
-            else gpus.emplace_back(id++, n.tier, host_preset(n.host, n.tier));
+            // Every node is a whole machine: even "none" (all weights in VRAM) draws host power.
+            gpus.emplace_back(id++, n.tier, host_preset(n.host, n.tier));
         }
     }
     return gpus;
@@ -140,7 +140,7 @@ void apply(const Overrides& o, LLM& llm, std::vector<GPU>& gpus) {
         if (o.bw_vram) h.bw_vram_gbps = *o.bw_vram;
         if (o.bw_ram) h.bw_ram_gbps = *o.bw_ram;
         if (o.bw_ssd) h.bw_ssd_gbps = *o.bw_ssd;
-        if (o.ram_gb) h.ram_gb = *o.ram_gb;
+        if (o.ram_gb && h.ram_gb > 0.0) h.ram_gb = *o.ram_gb;  // only nodes that have a RAM tier
         if (o.overlap) h.overlap = *o.overlap;
         if (o.placement) h.placement = *o.placement;
         if (o.vram_fraction) h.vram_fraction = *o.vram_fraction;

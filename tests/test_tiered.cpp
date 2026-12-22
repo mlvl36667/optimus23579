@@ -73,6 +73,7 @@ TEST(tiered_placement_follows_node_memory) {
     CHECK(ram.fits);
     CHECK(ram.f_vram > 0.0 && ram.f_vram < 0.5);
     CHECK_CLOSE(ram.f_vram + ram.f_ram + ram.f_ssd, 1.0, 1e-9);
+    CHECK(ram.slots >= 20);
     CHECK(ram.f_ssd == 0.0);
     // With only an SSD the rest of the experts come from disk.
     const Placement ssd = place_moe(qwen, node(Size::SMALL, "ssd"));
