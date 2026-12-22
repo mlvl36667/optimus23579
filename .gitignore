@@ -17,6 +17,7 @@ sweeps/
 # ...but the GPU calibration data is intentionally version-controlled.
 !tools/gpu_measurements.json
 !tools/ollama_measurements.json
+!tools/tiered/*.json
 
 # Editor / OS
 .vscode/
