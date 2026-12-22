@@ -144,6 +144,37 @@ At evaluation, uncovered states use `SMALL/least_loaded`. The runner reports
 the number of fallbacks. Use `--q-alpha` and `--q-epsilon*` to change the
 tabular learner's step size and per-update exploration decay.
 
+## Tiered memory: VRAM, host RAM and SSD
+
+A node can serve a mixture-of-experts (MoE) model whose weights do not fit in
+VRAM. The shared weights (attention, embeddings, router) and a KV-cache reserve
+stay in VRAM. The hottest experts fill the rest of VRAM, the next-hottest fill
+host RAM, and the remainder is read from SSD. Each node has one fixed placement,
+set by its VRAM tier and its `HostSpec` (RAM, SSD, bandwidths, host power).
+
+A decode step reads, per tier, the experts the batch touches. With routing
+probabilities `p_r` (Zipf-skewed by rank, exponent `--zipf`), a batch of `B`
+tokens touches `sum_r 1 - (1 - p_r)^B` distinct experts, so offloaded bytes grow
+with the batch, more slowly than `B`. The step time is the sum of the VRAM,
+RAM and SSD read times (`--overlap 1` takes the slowest tier instead). Nodes
+without a `HostSpec` and models without a `MoESpec` behave exactly as before.
+
+```bash
+# Decode speed, energy per token and placement of one model on several node types
+./build-cpu/llm_tiered curves --model qwen3-30b-a3b --nodes LARGE:none,SMALL:ram,SMALL:ssd
+# A fleet serving a request stream; node = TIER:HOST[:COUNT], HOST = none|ram|ssd|ram_ssd
+./build-cpu/llm_tiered fleet --pool qwen3-30b-a3b --nodes LARGE:ram:1,SMALL:ram:2 \
+  --rate 2 --target 10 --json fleet.json
+```
+
+Model presets: `qwen3-30b-a3b`, `gpt-oss-20b`, `gpt-oss-120b`. Prices in
+`llm_tiered fleet` are assumptions. The measurement script is
+[`tools/tiered/measure_moe.py`](tools/tiered/measure_moe.py).
+
+Not modelled: prompt prefill (all experts are touched once per layer, which
+is slow from SSD), correlated routing between tokens of one sequence, and
+per-layer differences in expert popularity.
+
 ## Calibration and limitations
 
 GPU idle and peak active power are based on measurements from an RTX 3070 Ti
