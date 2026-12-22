@@ -1,4 +1,5 @@
 #include "llm_alloc/domain.hpp"
+#include "llm_alloc/tiered.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -46,26 +47,31 @@ double GPU::power_multiplier() const {
 }
 
 double GPU::idle_power() const {
-    // measured (p50 idle, nvidia-smi); MEDIUM interpolated.
+    // measured (p50 idle, nvidia-smi); MEDIUM interpolated. A node with a
+    // host memory hierarchy also draws its CPU, RAM and SSD baseline.
+    const double host_w = host ? host->host_idle_w : 0.0;
     switch (vram) {
-        case Size::SMALL: return 74.0;   // RTX 3070 Ti
-        case Size::MEDIUM: return 100.0; // interpolated
-        case Size::LARGE: return 128.0;  // RTX 3090
+        case Size::SMALL: return 74.0 + host_w;   // RTX 3070 Ti
+        case Size::MEDIUM: return 100.0 + host_w; // interpolated
+        case Size::LARGE: return 128.0 + host_w;  // RTX 3090
     }
-    return 74.0;
+    return 74.0 + host_w;
 }
 
 double GPU::sleep_power() const {
     // estimated (not measured): a suspended GPU with VRAM cleared draws little.
+    // The host keeps its RAM powered (the weights stay there) while the GPU sleeps.
+    const double host_w = host ? host->host_sleep_w : 0.0;
     switch (vram) {
-        case Size::SMALL: return 2.0;
-        case Size::MEDIUM: return 4.0;
-        case Size::LARGE: return 8.0;
+        case Size::SMALL: return 2.0 + host_w;
+        case Size::MEDIUM: return 4.0 + host_w;
+        case Size::LARGE: return 8.0 + host_w;
     }
-    return 2.0;
+    return 2.0 + host_w;
 }
 
 double GPU::wake_up_latency() const {
+    if (host) return tiered_wake_latency(*this);
     const double scale = physics().wake_scale;
     // estimated (not measured): time to resume + reload weights into VRAM.
     switch (vram) {
@@ -77,6 +83,7 @@ double GPU::wake_up_latency() const {
 }
 
 double GPU::wake_up_energy() const {
+    if (host) return tiered_wake_energy(*this);
     const double scale = physics().wake_scale;
     // estimated (not measured): one-off energy to wake + reload.
     switch (vram) {
@@ -98,6 +105,7 @@ double GPU::active_power() const {
 }
 
 int GPU::kv_cache_slots(const LLM& llm) const {
+    if (llm.moe) return place_moe(llm, *this).slots;
     int total_slots = 0;
     switch (vram) {
         case Size::SMALL: total_slots = 8; break;

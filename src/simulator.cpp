@@ -1,4 +1,5 @@
 #include "llm_alloc/simulator.hpp"
+#include "llm_alloc/tiered.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -48,12 +49,14 @@ int compute_output_tokens(const Prompt& prompt, const LLM& llm) {
 
 double compute_processing_time(const Prompt& prompt, const LLM& llm, const GPU& gpu) {
     int output_tokens = compute_output_tokens(prompt, llm);
+    if (llm.moe) return output_tokens * tiered_step_seconds(llm, gpu, 1);
     double vram_bonus = decode_vram_factor(gpu.vram, llm.size);
     double effective_speed = llm.base_speed * vram_bonus;
     return output_tokens / effective_speed;
 }
 
 double compute_energy(double processing_time, const LLM& llm, const GPU& gpu) {
+    if (llm.moe) return tiered_step_power(llm, gpu, 1, gpu.kv_cache_slots(llm)) * processing_time;
     double power = llm.energy_per_token * llm.base_speed * gpu.power_multiplier();
     return power * processing_time;
 }

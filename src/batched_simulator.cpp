@@ -1,4 +1,5 @@
 #include "llm_alloc/batched_simulator.hpp"
+#include "llm_alloc/tiered.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,7 @@ CreditOptions& credit_options() {
 // Throughput / energy physics
 // ---------------------------------------------------------------------------
 double decode_step_duration(const LLM& llm, const GPU& gpu, int batch_size) {
+    if (llm.moe) return tiered_step_seconds(llm, gpu, batch_size);
     double base_step = 1.0 / llm.base_speed;
     double vram_bonus = decode_vram_factor(gpu.vram, llm.size);
     double batch_penalty = 1.0 + physics().batch_slowdown * std::sqrt(static_cast<double>(std::max(1, batch_size) - 1));
@@ -25,6 +27,11 @@ double decode_step_duration(const LLM& llm, const GPU& gpu, int batch_size) {
 double batch_tokens_per_sec(const LLM& llm, const GPU& gpu, int batch_size) {
     if (batch_size <= 0) return 0.0;
     return batch_size / decode_step_duration(llm, gpu, batch_size);
+}
+
+double step_power(const LLM& llm, const GPU& gpu, int batch_size, int max_batch) {
+    if (llm.moe) return tiered_step_power(llm, gpu, batch_size, max_batch);
+    return step_power(gpu, batch_size, max_batch);
 }
 
 double step_power(const GPU& gpu, int batch_size, int max_batch) {
@@ -374,7 +381,7 @@ private:
         double tokens_this_tick = cfg_.dt / step_dur;
         if (tokens_this_tick <= 0) return;
 
-        double power = step_power(gpu, batch_size, max_batch);
+        double power = step_power(llm, gpu, batch_size, max_batch);
         st.energy += power * cfg_.dt;
         active_energy += power * cfg_.dt;
         st.busy_ticks += 1;

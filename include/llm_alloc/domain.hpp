@@ -37,6 +37,47 @@ inline double decode_vram_factor(Size gpu_tier, Size model_size) {
 const char* size_name(Size s);
 
 // ---------------------------------------------------------------------------
+// Tiered memory (VRAM + host RAM + SSD).  Everything below is optional: a GPU
+// without a HostSpec and an LLM without a MoESpec follow the original model
+// exactly (tier-sized VRAM, the whole model resident in VRAM).
+// ---------------------------------------------------------------------------
+
+// Nominal VRAM capacity of a GPU tier in GB (3070 Ti 8, interpolated 16, 3090 24).
+double tier_vram_gb(Size s);
+
+// Weights of a mixture-of-experts model (a dense model is the n_experts = 1 case).
+// Per decoded token and layer, `top_k` of `n_experts` experts are read, plus the
+// shared weights (attention, embeddings, router, shared experts).
+struct MoESpec {
+    double total_gb = 0.0;       // all weights as stored (quantised)
+    double shared_gb = 0.0;      // read for every token, kept in VRAM
+    int n_experts = 1;           // experts per layer
+    int top_k = 1;               // experts selected per token and layer
+    double zipf_s = 0.0;         // routing skew: P(rank r) ~ r^-s (0 = uniform)
+    double kv_gb_per_seq = 0.2;  // KV cache of one sequence at the working context
+    double expert_gb() const { return total_gb > shared_gb ? total_gb - shared_gb : 0.0; }
+};
+
+// One node's memory hierarchy beyond the GPU's VRAM and its fixed placement:
+// the shared weights and a KV reserve live in VRAM, the hottest experts fill
+// the rest of VRAM, the next-hottest fill host RAM, and the remainder is read
+// from SSD. Bandwidths are the effective rates a decode step sees per tier.
+struct HostSpec {
+    double ram_gb = 0.0;          // host RAM available for expert weights
+    double ssd_gb = 0.0;          // SSD capacity available for expert weights
+    double bw_vram_gbps = 400.0;  // effective weight-read rate on the GPU
+    double bw_ram_gbps = 40.0;    // effective rate for experts served from host RAM
+    double bw_ssd_gbps = 3.0;     // effective rate for experts served from SSD
+    double kv_reserve_gb = 2.0;   // VRAM reserved for KV cache
+    double overlap = 0.0;         // 0: tier times add up; 1: tiers fully overlap (max)
+    double host_idle_w = 40.0;    // CPU, RAM, board and SSD while the node is awake
+    double host_sleep_w = 15.0;   // the same while the GPU sleeps (RAM stays powered)
+    double cpu_active_w = 60.0;   // extra CPU power while serving experts from RAM
+    double ssd_active_w = 6.0;    // extra SSD power while reading
+    double restore_gbps = 6.0;    // rate at which VRAM weights are restored on wake
+};
+
+// ---------------------------------------------------------------------------
 // LLM — forward declared for GPU::kv_cache_slots
 // ---------------------------------------------------------------------------
 struct LLM;
@@ -53,8 +94,13 @@ struct GPU {
     double total_busy_time = 0.0;   // accumulated busy time (for utilisation)
     int jobs_completed = 0;
 
+    // Optional host memory hierarchy (RAM / SSD tiers). Null: VRAM only.
+    std::shared_ptr<const HostSpec> host;
+
     GPU() = default;
     GPU(int id_, Size vram_) : id(id_), vram(vram_) {}
+    GPU(int id_, Size vram_, HostSpec host_)
+        : id(id_), vram(vram_), host(std::make_shared<const HostSpec>(std::move(host_))) {}
 
     double power_multiplier() const;  // larger GPU -> higher base power
     double idle_power() const;        // idle power draw (W)
@@ -76,6 +122,9 @@ struct LLM {
     double capability = 0.0;       // 0-1 (higher = handles harder prompts)
     double base_speed = 0.0;       // tokens/sec on a matching GPU
     double energy_per_token = 0.0; // energy per token on a matching GPU
+    // Set for tiered-memory models: speed, energy, fit and KV slots then come
+    // from tiered.hpp instead of size / base_speed / energy_per_token.
+    std::optional<MoESpec> moe;
 
     LLM() = default;
     LLM(std::string name_, Size size_, double capability_,
@@ -83,7 +132,7 @@ struct LLM {
         : name(std::move(name_)), size(size_), capability(capability_),
           base_speed(base_speed_), energy_per_token(energy_per_token_) {}
 
-    bool fits_on(const GPU& gpu) const { return size_value(size) <= size_value(gpu.vram); }
+    bool fits_on(const GPU& gpu) const;
 };
 
 std::vector<LLM> default_llm_pool();

@@ -13,6 +13,8 @@ namespace llm_alloc {
 double decode_step_duration(const LLM& llm, const GPU& gpu, int batch_size);
 double batch_tokens_per_sec(const LLM& llm, const GPU& gpu, int batch_size);
 double step_power(const GPU& gpu, int batch_size, int max_batch);
+// Same, for a tiered-memory model the node serves (falls back to the above otherwise).
+double step_power(const LLM& llm, const GPU& gpu, int batch_size, int max_batch);
 
 // Credit assignment of the per-arrival learning reward (both off = the
 // original fleet-interval reward: all energy and all service costs that

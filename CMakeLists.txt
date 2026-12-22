@@ -117,6 +117,7 @@ add_library(llm_alloc STATIC
   src/batched_simulator.cpp
   src/learning.cpp
   src/mpc.cpp
+  src/tiered.cpp
 )
 target_include_directories(llm_alloc PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -189,7 +190,8 @@ target_compile_definitions(llm_run PRIVATE
 add_executable(llm_benchmark apps/benchmark_main.cpp)
 add_executable(llm_sweep     apps/sweep_main.cpp)
 add_executable(llm_shadow    apps/shadow_main.cpp)
-foreach(_app llm_run llm_benchmark llm_sweep llm_shadow)
+add_executable(llm_tiered    apps/tiered_main.cpp)
+foreach(_app llm_run llm_benchmark llm_sweep llm_shadow llm_tiered)
   target_link_libraries(${_app} PRIVATE llm_alloc)
 endforeach()
 
@@ -201,6 +203,7 @@ add_executable(llm_tests
   tests/test_main.cpp
   tests/test_core.cpp
   tests/test_batched.cpp
+  tests/test_tiered.cpp
 )
 target_link_libraries(llm_tests PRIVATE llm_alloc)
 add_test(NAME llm_tests COMMAND llm_tests)
