@@ -92,7 +92,7 @@ every node of the fleet serves one MoE model from the calibrated physics, with 6
 usual 2 SMALL + 2 MEDIUM + 1 LARGE (a 3070 Ti-like card, an interpolated 16 GB card, a 3090-like card).
 Runs: `tools/tiered/run_scheduler.sh`. Learners as in `tools/slurm/submit_unified.sh`: DQN (40 episodes, masked
 routing, hybrid actions, per-GPU features), meta-controller (400 episodes, checkpoint selection on 8 validation
-streams), the clairvoyant switch oracle and the heuristics. Three training seeds, five held-out evaluation streams,
+streams), the scheduled switch (`switch_oracle` in the JSON) and the heuristics. Three training seeds, five held-out evaluation streams,
 the 10 s (Qwen3) or 20 s (gpt-oss-120b) response target. SLO cost = energy per request plus the miss penalty
 (500 / 1500 mWh per missed request). Numbers are means over seeds; the heuristics are deterministic, so their spread is zero.
 The meta-controller's rate bins were set for a fleet serving hundreds of requests/s, so observed rates are divided by
@@ -125,11 +125,11 @@ What the runs show:
 2. **Active GPU first and plain least loaded are poor on a fleet of hybrid nodes** (44% and 95% missed on gpt-oss-120b).
    Both ignore that the nodes are slow and unequal. A likely cause is that they fill the slow nodes, which was not checked per node.
 3. **Offload decides whether the fleet meets the target.** With whole-layer placement (what llama.cpp does) the best
-   scheduler still misses 18% of the 20 s targets on gpt-oss-120b; the clairvoyant oracle gains little (695 vs 698).
+   scheduler still misses 18% of the 20 s targets on gpt-oss-120b; the scheduled switch gains little (695 vs 698).
    With popularity-aware placement, a model prediction that depends on the routing skew, no request is missed and the
    SLO cost falls by 63%. Placement matters more than scheduling here.
 4. **Overload hides scheduling.** At 0.2 to 2 requests/s on gpt-oss-120b (`gptoss120b`, peak above the fleet's capacity)
-   every scheduler misses 56 to 96% of requests and the best five are within 3% of each other in SLO cost
+   every scheduler misses 56 to 96% of requests and the best four are within 3% of each other in SLO cost
    (1133 to 1165 mWh/request).
 5. **A fast node that holds the whole model carries most of the load.** Alone, the 3090-like node meets the 10 s target
    at 8 requests/s (p95 4.5 s, 35.8 J/request) and saturates near 10.6 requests/s (6.7% missed at 12). The hybrid nodes
