@@ -23,6 +23,7 @@
 #include "llm_alloc/allocators.hpp"
 #include "llm_alloc/batched_simulator.hpp"
 #include "llm_alloc/domain.hpp"
+#include "llm_alloc/tiered.hpp"
 #include "llm_alloc/learning.hpp"
 #include "llm_alloc/metrics.hpp"
 #include "llm_alloc/mpc.hpp"
@@ -97,6 +98,12 @@ struct Config {
     // from perturbation c (j) modulo the list, so the meta-controller, its
     // checkpoint and the switch plan are chosen for a range of loads.
     std::vector<std::pair<std::string, double>> train_perturb;
+    // Tiered memory (--tiered-model): the fixed model is a MoE preset whose experts
+    // are spread over VRAM, host RAM and SSD on every node (see tiered.hpp).
+    std::string tiered_model;
+    std::string tiered_hosts = "SMALL:ram,MEDIUM:ram,LARGE:ram";  // TIER:HOST preset per tier
+    double tiered_ram_gb = 64.0;
+    ExpertPlacement tiered_placement = ExpertPlacement::Layer;
 };
 
 RateSchedule perturb_schedule(const RateSchedule& nominal, const std::string& kind, double value) {
@@ -179,6 +186,19 @@ std::map<std::string, Config> make_configs() {
     stress.mean_interarrival = 1.0 / 500.0;
     stress.n_prompts = 5000;
     c["fixed_small_routing_saturation"] = stress;
+
+    // Tiered memory: one MoE model on every node, experts spread over VRAM / RAM / SSD
+    // (parameters measured on llama.cpp runs, see experiments/tiered/RESULTS.md). The
+    // response target is 10 s: a request is about 100 tokens at 20 to 190 tokens/s.
+    Config tiered{"[batched] tiered memory: Qwen3-30B-A3B experts in VRAM / RAM, 10 s target",
+                  "batched", 530, 40, "energy"};
+    tiered.fixed_small_latency_target = 10.0;
+    tiered.tiered_model = "qwen3-30b-a3b";
+    tiered.mean_interarrival = 0.25;
+    c["tiered_qwen3_routing"] = tiered;
+    tiered.description = "[batched] tiered memory: gpt-oss-120b experts in VRAM / RAM (63 GB model), 10 s target";
+    tiered.tiered_model = "gpt-oss-120b";
+    c["tiered_gptoss120b_routing"] = tiered;
 
     Config joint = routing;
     joint.description = "[batched] joint model + GPU routing (3 LLMs), 3 s target, quality floor 0.6";
@@ -293,8 +313,23 @@ std::string run_benchmark(const std::string& name, Config cfg,
     std::vector<LLM> llm_pool = default_llm_pool();
     const bool fixed_routing = cfg.fixed_small_latency_target > 0.0;
     const auto variant = routing_variants.at(routing_name);
-    if (fixed_routing && !cfg.joint)
+    if (!cfg.tiered_model.empty()) {
+        // Hosts first: create_gpu_pool reads them wherever the fleet is built.
+        std::stringstream spec(cfg.tiered_hosts);
+        for (std::string item; std::getline(spec, item, ',');) {
+            const auto colon = item.find(':');
+            if (colon == std::string::npos) throw std::invalid_argument("--tiered-hosts needs TIER:HOST items");
+            const std::string tier_name = item.substr(0, colon);
+            const Size tier = tier_name == "SMALL" ? Size::SMALL : tier_name == "MEDIUM" ? Size::MEDIUM : Size::LARGE;
+            HostSpec host = host_preset(item.substr(colon + 1), tier);
+            if (host.ram_gb > 0.0) host.ram_gb = cfg.tiered_ram_gb;
+            host.placement = cfg.tiered_placement;
+            workload().tier_hosts[size_value(tier) - 1] = host;
+        }
+        llm_pool = {moe_model_preset(cfg.tiered_model)};
+    } else if (fixed_routing && !cfg.joint) {
         std::erase_if(llm_pool, [](const LLM& model) { return model.size != Size::SMALL; });
+    }
     std::stable_sort(llm_pool.begin(), llm_pool.end(), [](const LLM& a, const LLM& b) {
         return size_value(a.size) < size_value(b.size);
     });
@@ -781,8 +816,31 @@ std::string run_benchmark(const std::string& name, Config cfg,
                                     {"teacher_matched", dqn_learner->teacher_matched()},
                                     {"teacher_unmatched", dqn_learner->teacher_unmatched()}};
         result["base_decode_tokens_per_s"] = llm_pool.front().base_speed;
-        result["large_gpu_single_stream_tokens_per_s"] = batch_tokens_per_sec(
-            llm_pool.front(), GPU(0, Size::LARGE), 1);
+        {
+            // Single-stream speed on the first node of the fleet that can serve the model.
+            const auto nodes = create_gpu_pool(cfg.n_small, cfg.n_medium, cfg.n_large);
+            const auto it = std::find_if(nodes.rbegin(), nodes.rend(),
+                                         [&](const GPU& g) { return llm_pool.front().fits_on(g); });
+            result["large_gpu_single_stream_tokens_per_s"] =
+                it == nodes.rend() ? 0.0 : batch_tokens_per_sec(llm_pool.front(), *it, 1);
+        }
+        if (!cfg.tiered_model.empty()) {
+            json tiered = {{"model", cfg.tiered_model}, {"hosts", cfg.tiered_hosts}, {"ram_gb", cfg.tiered_ram_gb},
+                           {"placement", cfg.tiered_placement == ExpertPlacement::Hot ? "hot" : "layer"},
+                           {"nodes", json::array()}};
+            for (const GPU& g : create_gpu_pool(cfg.n_small, cfg.n_medium, cfg.n_large)) {
+                json node = {{"id", g.id}, {"tier", size_name(g.vram)}, {"fits", llm_pool.front().fits_on(g)}};
+                if (node["fits"]) {
+                    const Placement pl = place_moe(llm_pool.front(), g);
+                    node["f_vram"] = pl.f_vram; node["f_ram"] = pl.f_ram; node["f_ssd"] = pl.f_ssd;
+                    node["slots"] = pl.slots;
+                    node["tokens_per_s_b1"] = 1.0 / tiered_step_seconds(llm_pool.front(), g, 1);
+                    node["idle_w"] = g.idle_power();
+                }
+                tiered["nodes"].push_back(node);
+            }
+            result["tiered"] = tiered;
+        }
         result["dqn_routing"] = routing_name;
         result["deadline_miss_penalty"] = training_weights.deadline_miss_penalty;
         result["evaluation_streams"] = json::array();
@@ -905,6 +963,9 @@ int main(int argc, char** argv) {
     bool dqn_ext_set = false;
     bool meta = false;
     std::optional<int> meta_episodes, select_every, validation_streams;
+    std::optional<std::string> tiered_model_override, tiered_hosts_override;
+    std::optional<double> tiered_ram_override, rate_reference_scale;
+    std::optional<ExpertPlacement> tiered_placement_override;
     MetaSwitchOptions meta_options;
     MpcOptions mpc_options;
     const auto parse_positive = [](const std::string& value, double& out) {
@@ -923,6 +984,8 @@ int main(int argc, char** argv) {
                     "  DQN extensions:      [--dueling] [--n-step N] [--per] [--quantiles N]\n"
                     "                       [--teacher-episodes K [--cql-alpha A]]\n"
                     "                       [--bursts PEAK_FACTOR BURST_FRACTION MEAN_BURST_S]\n"
+                    "  Tiered memory:       [--tiered-model NAME] [--tiered-hosts SMALL:ram,MEDIUM:ram,LARGE:ram]\n"
+                    "                       [--tiered-ram-gb G] [--tiered-placement layer|hot] [--rate-reference-scale X]\n"
                     "  Physics sensitivity: [--wake-scale X] [--sleep-timeout S] [--batch-slowdown C]\n"
                     "  Reward credit:       [--decision-credit] [--request-energy]\n"
                     "  DQN state/explore:   [--gpu-features] [--explore-agf P] [--epsilon-min E]\n"
@@ -938,6 +1001,12 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
         if (s == "--list") list = true;
+        else if (s == "--tiered-model" && i + 1 < argc) tiered_model_override = argv[++i];
+        else if (s == "--tiered-hosts" && i + 1 < argc) tiered_hosts_override = argv[++i];
+        else if (s == "--tiered-ram-gb" && i + 1 < argc) tiered_ram_override = std::stod(argv[++i]);
+        else if (s == "--tiered-placement" && i + 1 < argc)
+            tiered_placement_override = std::string(argv[++i]) == "hot" ? ExpertPlacement::Hot : ExpertPlacement::Layer;
+        else if (s == "--rate-reference-scale" && i + 1 < argc) rate_reference_scale = std::stod(argv[++i]);
         else if (s == "--all") run_all = true;
         else if (s == "--config" && i + 1 < argc) config_name = argv[++i];
         else if ((s == "--wake-scale" || s == "--sleep-timeout" || s == "--batch-slowdown") && i + 1 < argc) {
@@ -1252,6 +1321,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         Config cfg = it->second;
+        if (tiered_model_override) cfg.tiered_model = *tiered_model_override;
+        if (tiered_hosts_override) cfg.tiered_hosts = *tiered_hosts_override;
+        if (tiered_ram_override) cfg.tiered_ram_gb = *tiered_ram_override;
+        if (tiered_placement_override) cfg.tiered_placement = *tiered_placement_override;
+        // The meta-controller's rate bins and the burst detector were set for a fleet that
+        // serves hundreds of requests/s; this divides the observed rates by the factor.
+        if (rate_reference_scale) workload().fleet_scale = *rate_reference_scale;
         if (interarrival_override) cfg.mean_interarrival = *interarrival_override;
         if (target_override) cfg.fixed_small_latency_target = *target_override;
         if (burst_override) cfg.bursts = burst_override;

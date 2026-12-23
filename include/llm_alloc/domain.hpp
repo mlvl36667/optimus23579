@@ -207,6 +207,9 @@ struct WorkloadOptions {
     // thresholds that were set for the five-GPU fleet (meta-controller state
     // bins, burst detector floor) compare rate / fleet_scale.
     double fleet_scale = 1.0;
+    // Host memory hierarchy attached to every GPU of a tier by create_gpu_pool
+    // (index size_value(tier) - 1); unset: plain VRAM-only GPUs.
+    std::optional<HostSpec> tier_hosts[3];
     // When set (evaluation under a perturbed load, --eval-perturb), arrivals
     // follow this schedule, while the position in the cycle (cycle_time, phase)
     // and so every forecast and switch plan still follow `schedule`. Both have

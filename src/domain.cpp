@@ -162,7 +162,9 @@ std::vector<GPU> create_gpu_pool(int n_small, int n_medium, int n_large) {
                           Tier{n_medium, Size::MEDIUM},
                           Tier{n_large, Size::LARGE}}) {
         for (int i = 0; i < t.count; ++i) {
-            gpus.emplace_back(idx++, t.size);
+            const auto& host = workload().tier_hosts[size_value(t.size) - 1];
+            if (host) gpus.emplace_back(idx++, t.size, *host);
+            else gpus.emplace_back(idx++, t.size);
         }
     }
     return gpus;
