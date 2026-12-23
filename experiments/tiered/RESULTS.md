@@ -131,9 +131,10 @@ What the runs show:
 4. **Overload hides scheduling.** At 0.2 to 2 requests/s on gpt-oss-120b (`gptoss120b`, peak above the fleet's capacity)
    every scheduler misses 56 to 96% of requests and the best five are within 3% of each other in SLO cost
    (1133 to 1165 mWh/request).
-5. **A fast node that holds the whole model makes the hybrid nodes unnecessary.** On Qwen3 the 3090-like node serves
-   up to 12 requests/s at p95 5.6 s with the target met for 99.98% of requests; the schedulers' differences are
-   mainly in energy (19 to 22 mWh/request for the good ones).
+5. **A fast node that holds the whole model carries most of the load.** Alone, the 3090-like node meets the 10 s target
+   at 8 requests/s (p95 4.5 s, 35.8 J/request) and saturates near 10.6 requests/s (6.7% missed at 12). The hybrid nodes
+   matter only in the 12 requests/s phase of the schedule, which is why the good schedulers differ by under 5% on Qwen3
+   (19 to 20 mWh/request) while the weak ones lose by 1.6 to 20 times.
 
 Not run: a Qwen3 scenario at 3 to 30 requests/s (`qwen3heavy`), because one training run would have taken over an hour
 on the shared host. The DQN picked up earliest completion's behaviour, so whether it can beat it needs a fleet where
