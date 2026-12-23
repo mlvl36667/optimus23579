@@ -174,6 +174,11 @@ and routing skew are calibrated on measured llama.cpp runs
 are in [`experiments/tiered/RESULTS.md`](experiments/tiered/RESULTS.md). Prices
 in `llm_tiered fleet` are assumptions. `gpt-oss-20b` is not measured.
 
+The optimised scheduler runs on this model with
+`llm_benchmark --config tiered_qwen3_routing` (or `tiered_gptoss120b_routing`) and
+`--tiered-model`, `--tiered-hosts`, `--tiered-ram-gb`, `--tiered-placement`; see
+`tools/tiered/run_scheduler.sh` and `tools/tiered/summarize_scheduler.py`.
+
 Not modelled: prompt prefill (all experts are touched once per layer, which
 is slow from SSD), correlated routing between tokens of one sequence, and
 per-layer differences in expert popularity.

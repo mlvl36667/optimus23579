@@ -84,3 +84,57 @@ from routing logs, only inferred from how step time grows with batch size.
 - Answer quality uses the simulator's stylised `capability` values (0.80 for Qwen3-30B-A3B, 0.95 for
   gpt-oss-120b), not benchmark results.
 - The SSD tier is the weakest part of the model, see the fit table above.
+
+## Scheduler re-run on the measured model
+
+`llm_benchmark` now takes `--tiered-model` (and `--tiered-hosts`, `--tiered-ram-gb`, `--tiered-placement`):
+every node of the fleet serves one MoE model from the calibrated physics, with 64 GB of host RAM. The fleet is the
+usual 2 SMALL + 2 MEDIUM + 1 LARGE (a 3070 Ti-like card, an interpolated 16 GB card, a 3090-like card).
+Runs: `tools/tiered/run_scheduler.sh`. Learners as in `tools/slurm/submit_unified.sh`: DQN (40 episodes, masked
+routing, hybrid actions, per-GPU features), meta-controller (400 episodes, checkpoint selection on 8 validation
+streams), the clairvoyant switch oracle and the heuristics. Three training seeds, five held-out evaluation streams,
+the 10 s (Qwen3) or 20 s (gpt-oss-120b) response target. SLO cost = energy per request plus the miss penalty
+(500 / 1500 mWh per missed request). Numbers are means over seeds; the heuristics are deterministic, so their spread is zero.
+The meta-controller's rate bins were set for a fleet serving hundreds of requests/s, so observed rates are divided by
+`--rate-reference-scale 0.02`. Tables: `experiments/tiered/scheduler/*_summary.csv`, raw JSON next to them.
+
+| Scenario | Scheduler | SLO cost, mWh/request | Energy, mWh/request | Missed | p95 latency, s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3-30B-A3B, 1 to 12 requests/s | DQN | 19.35 | 19.25 | 0.02% | 5.6 |
+| | earliest completion | 20.08 | 19.99 | 0.02% | 5.6 |
+| | meta-controller (10 s forecast) | 20.23 ± 0.21 | 20.14 | 0.02% | 5.6 |
+| | active GPU first | 32.33 | 22.24 | 2.0% | 6.3 |
+| | least loaded | 416.27 | 63.16 | 70.6% | 246 |
+| gpt-oss-120b, 0.1 to 1 requests/s, popularity-blind placement | switch oracle | 695.1 | 423.4 | 18.1% | 27.8 |
+| | DQN = earliest completion | 697.5 | 422.0 | 18.4% | 27.6 |
+| | meta-controller | 708.2 ± 7.8 | 422.6 | 19.0% | 28.1 |
+| | active GPU first | 1009.6 | 348.0 | 44.1% | 33.4 |
+| | least loaded | 1645.0 | 224.0 | 94.7% | 257 |
+| same, popularity-aware placement (model prediction) | switch oracle | 246.4 | 246.4 | 0.0% | 11.4 |
+| | meta-controller | 252.6 ± 0.8 | 251.8 | 0.05% | 12.3 |
+| | DQN = earliest completion | 255.5 | 255.5 | 0.0% | 10.9 |
+| | least loaded, speed-aware | 385.7 | 385.7 | 0.0% | 9.0 |
+| | active GPU first | 558.8 | 217.0 | 22.8% | 30.3 |
+
+What the runs show:
+
+1. **The learned schedulers match earliest completion and do not beat it.** In all three seeds the DQN ends with
+   exactly the earliest-completion result on gpt-oss-120b, and 3.6% below it on Qwen3. The meta-controller is
+   within 1.5% of earliest completion either way. On this fleet the nodes differ a lot in speed (22 to 187 tokens/s
+   on Qwen3, 12 to 19 on gpt-oss-120b), and choosing the node that finishes first already captures most of the benefit.
+2. **Active GPU first and plain least loaded are poor on a fleet of hybrid nodes** (44% and 95% missed on gpt-oss-120b).
+   Both ignore that the nodes are slow and unequal. A likely cause is that they fill the slow nodes, which was not checked per node.
+3. **Offload decides whether the fleet meets the target.** With whole-layer placement (what llama.cpp does) the best
+   scheduler still misses 18% of the 20 s targets on gpt-oss-120b; the clairvoyant oracle gains little (695 vs 698).
+   With popularity-aware placement, a model prediction that depends on the routing skew, no request is missed and the
+   SLO cost falls by 63%. Placement matters more than scheduling here.
+4. **Overload hides scheduling.** At 0.2 to 2 requests/s on gpt-oss-120b (`gptoss120b`, peak above the fleet's capacity)
+   every scheduler misses 56 to 96% of requests and the best five are within 3% of each other in SLO cost
+   (1133 to 1165 mWh/request).
+5. **A fast node that holds the whole model makes the hybrid nodes unnecessary.** On Qwen3 the 3090-like node serves
+   up to 12 requests/s at p95 5.6 s with the target met for 99.98% of requests; the schedulers' differences are
+   mainly in energy (19 to 22 mWh/request for the good ones).
+
+Not run: a Qwen3 scenario at 3 to 30 requests/s (`qwen3heavy`), because one training run would have taken over an hour
+on the shared host. The DQN picked up earliest completion's behaviour, so whether it can beat it needs a fleet where
+the choice is less clear-cut than here.

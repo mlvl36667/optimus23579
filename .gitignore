@@ -18,6 +18,7 @@ sweeps/
 !tools/gpu_measurements.json
 !tools/ollama_measurements.json
 !tools/tiered/*.json
+!experiments/tiered/scheduler/**/*.json
 
 # Editor / OS
 .vscode/
