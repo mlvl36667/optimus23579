@@ -1,28 +1,28 @@
 {
   "base_decode_tokens_per_s": 19.17389312131482,
-  "beta_d": 0.0,
+  "beta_d": 0.641,
   "checkpoint_selection": {
     "every_episodes": 10,
     "learners": {
       "dqn": {
         "best_episode": 10,
-        "best_validation_mean_reward": -4675.075624182802,
+        "best_validation_mean_reward": -4243.234138049409,
         "scores": [
           {
             "episode": 10,
-            "validation_mean_reward": -4675.075624182802
+            "validation_mean_reward": -4243.234138049409
           },
           {
             "episode": 20,
-            "validation_mean_reward": -4675.075624182802
+            "validation_mean_reward": -4243.234138049409
           },
           {
             "episode": 30,
-            "validation_mean_reward": -4675.075624182802
+            "validation_mean_reward": -4277.799325498171
           },
           {
             "episode": 40,
-            "validation_mean_reward": -4675.075624182802
+            "validation_mean_reward": -4337.949996755659
           }
         ]
       },
@@ -490,74 +490,74 @@
           "wake_energy_j": 25470.666666666664
         },
         {
-          "allocator": "active_gpu_first",
-          "deadline_miss_rate": 0.6918604651162791,
+          "allocator": "dqn",
+          "deadline_miss_rate": 0.5833333333333333,
           "dropped": 0,
-          "energy_per_request_j": 886.4558073852488,
-          "energy_per_request_mwh": 246.23772427368021,
+          "energy_per_request_j": 1200.921679208693,
+          "energy_per_request_mwh": 333.58935533574805,
           "gpu_utilisation_avg": 1.0,
           "idle_energy": 0.0,
-          "mean_latency": 33.61708033239707,
+          "mean_latency": 30.94140203782344,
           "mean_quality": 0.9987296194394686,
-          "mean_reward": -4622.502319013154,
+          "mean_reward": -4350.921679208695,
           "n_gpus": 5,
           "n_jobs": 516,
-          "p95_latency": 69.89492042261497,
+          "p95_latency": 70.24492042261465,
           "phases": [
             {
-              "deadline_miss_rate": 0.2857142857142857,
-              "energy_per_request_mwh": 358.01177297800274,
+              "deadline_miss_rate": 0.0,
+              "energy_per_request_mwh": 619.5671077949149,
               "n_jobs": 42.0,
               "phase": 0,
               "quality_violation_rate": 0.0,
               "rate": 0.2,
-              "slo_cost_per_request_mwh": 786.5832015494315
+              "slo_cost_per_request_mwh": 619.5671077949149
             },
             {
-              "deadline_miss_rate": 0.21,
-              "energy_per_request_mwh": 309.8645824059993,
+              "deadline_miss_rate": 0.05,
+              "energy_per_request_mwh": 447.0037719981377,
               "n_jobs": 100.0,
               "phase": 1,
               "quality_violation_rate": 0.0,
               "rate": 0.6,
-              "slo_cost_per_request_mwh": 624.8645824059994
+              "slo_cost_per_request_mwh": 522.0037719981377
             },
             {
-              "deadline_miss_rate": 0.8441558441558441,
-              "energy_per_request_mwh": 224.59709901103685,
+              "deadline_miss_rate": 0.8246753246753247,
+              "energy_per_request_mwh": 260.13594946305034,
               "n_jobs": 154.0,
               "phase": 2,
               "quality_violation_rate": 0.0,
               "rate": 1.2,
-              "slo_cost_per_request_mwh": 1490.8308652448031
+              "slo_cost_per_request_mwh": 1497.1489364760373
             },
             {
               "deadline_miss_rate": 0.9825581395348837,
-              "energy_per_request_mwh": 185.015363860913,
+              "energy_per_request_mwh": 215.5577793346546,
               "n_jobs": 172.0,
               "phase": 3,
               "quality_violation_rate": 0.0,
               "rate": 2.0,
-              "slo_cost_per_request_mwh": 1658.852573163238
+              "slo_cost_per_request_mwh": 1689.39498863698
             },
             {
-              "deadline_miss_rate": 0.5208333333333334,
-              "energy_per_request_mwh": 304.6899414117955,
+              "deadline_miss_rate": 0.0,
+              "energy_per_request_mwh": 505.6882783994878,
               "n_jobs": 48.0,
               "phase": 4,
               "quality_violation_rate": 0.0,
               "rate": 0.4,
-              "slo_cost_per_request_mwh": 1085.9399414117954
+              "slo_cost_per_request_mwh": 505.6882783994878
             }
           ],
-          "slo_cost_per_request_mwh": 1284.0284219480984,
-          "system_energy": 457411.1966107884,
-          "total_energy": 457411.1966107884,
-          "total_reward": -2385211.1966107874,
-          "wake_energy_j": 5353.333333333333
+          "slo_cost_per_request_mwh": 1208.5893553357487,
+          "system_energy": 619675.5864716856,
+          "total_energy": 619675.5864716856,
+          "total_reward": -2245075.5864716866,
+          "wake_energy_j": 47235.66666666668
         },
         {
-          "allocator": "dqn",
+          "allocator": "active_gpu_first",
           "deadline_miss_rate": 0.6918604651162791,
           "dropped": 0,
           "energy_per_request_j": 886.4558073852488,
@@ -1036,74 +1036,74 @@
           "wake_energy_j": 23731.0
         },
         {
-          "allocator": "active_gpu_first",
-          "deadline_miss_rate": 0.7461240310077519,
+          "allocator": "dqn",
+          "deadline_miss_rate": 0.6356589147286822,
           "dropped": 0,
-          "energy_per_request_j": 861.1559810891443,
-          "energy_per_request_mwh": 239.20999474698453,
+          "energy_per_request_j": 1136.2876920163883,
+          "energy_per_request_mwh": 315.6354700045523,
           "gpu_utilisation_avg": 1.0,
           "idle_energy": 0.0,
-          "mean_latency": 37.43480312079364,
+          "mean_latency": 34.815907771956006,
           "mean_quality": 0.9992869746075126,
-          "mean_reward": -4890.225748531006,
+          "mean_reward": -4568.845831551271,
           "n_gpus": 5,
           "n_jobs": 516,
-          "p95_latency": 78.25318950923122,
+          "p95_latency": 77.60318950923181,
           "phases": [
             {
-              "deadline_miss_rate": 0.3055555555555556,
-              "energy_per_request_mwh": 363.2220071700195,
+              "deadline_miss_rate": 0.0,
+              "energy_per_request_mwh": 693.5971469995378,
               "n_jobs": 36.0,
               "phase": 0,
               "quality_violation_rate": 0.0,
               "rate": 0.2,
-              "slo_cost_per_request_mwh": 821.5553405033528
+              "slo_cost_per_request_mwh": 693.5971469995378
             },
             {
-              "deadline_miss_rate": 0.411214953271028,
-              "energy_per_request_mwh": 295.8461463524887,
+              "deadline_miss_rate": 0.037383177570093455,
+              "energy_per_request_mwh": 424.5940711098764,
               "n_jobs": 107.0,
               "phase": 1,
               "quality_violation_rate": 0.0,
               "rate": 0.6,
-              "slo_cost_per_request_mwh": 912.6685762590306
+              "slo_cost_per_request_mwh": 480.6688374650164
             },
             {
-              "deadline_miss_rate": 0.8589743589743589,
-              "energy_per_request_mwh": 229.12409270441873,
+              "deadline_miss_rate": 0.8397435897435898,
+              "energy_per_request_mwh": 256.9941621802236,
               "n_jobs": 156.0,
               "phase": 2,
               "quality_violation_rate": 0.0,
               "rate": 1.2,
-              "slo_cost_per_request_mwh": 1517.5856311659581
+              "slo_cost_per_request_mwh": 1516.6095467956063
             },
             {
               "deadline_miss_rate": 0.9948453608247423,
-              "energy_per_request_mwh": 181.1871303271133,
+              "energy_per_request_mwh": 205.31158597746904,
               "n_jobs": 194.0,
               "phase": 3,
               "quality_violation_rate": 0.0,
               "rate": 2.0,
-              "slo_cost_per_request_mwh": 1673.455171564226
+              "slo_cost_per_request_mwh": 1697.579627214582
             },
             {
-              "deadline_miss_rate": 0.13043478260869565,
-              "energy_per_request_mwh": 339.44198375033756,
+              "deadline_miss_rate": 0.0,
+              "energy_per_request_mwh": 545.44794095066,
               "n_jobs": 23.0,
               "phase": 4,
               "quality_violation_rate": 0.0,
               "rate": 0.4,
-              "slo_cost_per_request_mwh": 535.094157663381
+              "slo_cost_per_request_mwh": 545.44794095066
             }
           ],
-          "slo_cost_per_request_mwh": 1358.3960412586127,
-          "system_energy": 444356.4862419985,
-          "total_energy": 444356.4862419985,
-          "total_reward": -2523356.486241999,
-          "wake_energy_j": 5694.333333333333
+          "slo_cost_per_request_mwh": 1269.123842097575,
+          "system_energy": 586324.4490804564,
+          "total_energy": 586324.4490804564,
+          "total_reward": -2357524.4490804556,
+          "wake_energy_j": 40836.66666666667
         },
         {
-          "allocator": "dqn",
+          "allocator": "active_gpu_first",
           "deadline_miss_rate": 0.7461240310077519,
           "dropped": 0,
           "energy_per_request_j": 861.1559810891443,
@@ -1582,74 +1582,74 @@
           "wake_energy_j": 26754.666666666664
         },
         {
-          "allocator": "active_gpu_first",
-          "deadline_miss_rate": 0.6666666666666667,
+          "allocator": "dqn",
+          "deadline_miss_rate": 0.5678294573643411,
           "dropped": 0,
-          "energy_per_request_j": 950.8804184134092,
-          "energy_per_request_mwh": 264.13344955928034,
+          "energy_per_request_j": 1236.44544300598,
+          "energy_per_request_mwh": 343.45706750166113,
           "gpu_utilisation_avg": 1.0,
           "idle_energy": 0.0,
-          "mean_latency": 34.27392627125181,
+          "mean_latency": 32.21665882939151,
           "mean_quality": 0.9981489487596592,
-          "mean_reward": -4550.880418413409,
+          "mean_reward": -4302.724512773422,
           "n_gpus": 5,
           "n_jobs": 516,
-          "p95_latency": 77.9751743679484,
+          "p95_latency": 77.32517436794899,
           "phases": [
             {
-              "deadline_miss_rate": 0.14285714285714285,
-              "energy_per_request_mwh": 399.1049158726266,
+              "deadline_miss_rate": 0.02857142857142857,
+              "energy_per_request_mwh": 685.1035378444511,
               "n_jobs": 35.0,
               "phase": 0,
               "quality_violation_rate": 0.0,
               "rate": 0.2,
-              "slo_cost_per_request_mwh": 613.3906301583406
+              "slo_cost_per_request_mwh": 727.960680701594
             },
             {
-              "deadline_miss_rate": 0.2,
-              "energy_per_request_mwh": 325.2925552975513,
+              "deadline_miss_rate": 0.05714285714285714,
+              "energy_per_request_mwh": 445.2951142490233,
               "n_jobs": 105.0,
               "phase": 1,
               "quality_violation_rate": 0.0,
               "rate": 0.6,
-              "slo_cost_per_request_mwh": 625.2925552975513
+              "slo_cost_per_request_mwh": 531.0093999633092
             },
             {
-              "deadline_miss_rate": 0.7647058823529411,
-              "energy_per_request_mwh": 249.10321430372343,
+              "deadline_miss_rate": 0.7058823529411765,
+              "energy_per_request_mwh": 280.00032338853015,
               "n_jobs": 136.0,
               "phase": 2,
               "quality_violation_rate": 0.0,
               "rate": 1.2,
-              "slo_cost_per_request_mwh": 1396.162037833135
+              "slo_cost_per_request_mwh": 1338.8238528002946
             },
             {
               "deadline_miss_rate": 0.978494623655914,
-              "energy_per_request_mwh": 193.50438229052017,
+              "energy_per_request_mwh": 218.53950685654624,
               "n_jobs": 186.0,
               "phase": 3,
               "quality_violation_rate": 0.0,
               "rate": 2.0,
-              "slo_cost_per_request_mwh": 1661.2463177743898
+              "slo_cost_per_request_mwh": 1686.2814423404177
             },
             {
-              "deadline_miss_rate": 0.5925925925925926,
-              "energy_per_request_mwh": 338.8632844344583,
+              "deadline_miss_rate": 0.14814814814814814,
+              "energy_per_request_mwh": 514.0896991480763,
               "n_jobs": 54.0,
               "phase": 4,
               "quality_violation_rate": 0.0,
               "rate": 0.4,
-              "slo_cost_per_request_mwh": 1227.7521733233473
+              "slo_cost_per_request_mwh": 736.3119213702984
             }
           ],
-          "slo_cost_per_request_mwh": 1264.1334495592803,
-          "system_energy": 490654.2959013191,
-          "total_energy": 490654.2959013191,
-          "total_reward": -2348254.295901319,
-          "wake_energy_j": 7341.999999999999
+          "slo_cost_per_request_mwh": 1195.2012535481729,
+          "system_energy": 638005.8485910856,
+          "total_energy": 638005.8485910856,
+          "total_reward": -2220205.848591086,
+          "wake_energy_j": 47155.66666666668
         },
         {
-          "allocator": "dqn",
+          "allocator": "active_gpu_first",
           "deadline_miss_rate": 0.6666666666666667,
           "dropped": 0,
           "energy_per_request_j": 950.8804184134092,
@@ -2128,74 +2128,74 @@
           "wake_energy_j": 21748.33333333333
         },
         {
-          "allocator": "active_gpu_first",
-          "deadline_miss_rate": 0.6627906976744187,
+          "allocator": "dqn",
+          "deadline_miss_rate": 0.4709302325581395,
           "dropped": 0,
-          "energy_per_request_j": 921.5603910802313,
-          "energy_per_request_mwh": 255.98899752228647,
+          "energy_per_request_j": 1208.2527976939489,
+          "energy_per_request_mwh": 335.625777137208,
           "gpu_utilisation_avg": 1.0,
           "idle_energy": 0.0,
-          "mean_latency": 30.929426235808478,
+          "mean_latency": 27.439406855963824,
           "mean_quality": 0.999133649734292,
-          "mean_reward": -4500.630158522091,
+          "mean_reward": -3751.276053507898,
           "n_gpus": 5,
           "n_jobs": 516,
-          "p95_latency": 67.64240159695987,
+          "p95_latency": 66.31205572468298,
           "phases": [
             {
-              "deadline_miss_rate": 0.3617021276595745,
-              "energy_per_request_mwh": 366.70324658592915,
+              "deadline_miss_rate": 0.0,
+              "energy_per_request_mwh": 647.070564691105,
               "n_jobs": 47.0,
               "phase": 0,
               "quality_violation_rate": 0.0,
               "rate": 0.2,
-              "slo_cost_per_request_mwh": 909.2564380752906
+              "slo_cost_per_request_mwh": 647.070564691105
             },
             {
-              "deadline_miss_rate": 0.4435483870967742,
-              "energy_per_request_mwh": 294.700409245827,
+              "deadline_miss_rate": 0.04032258064516129,
+              "energy_per_request_mwh": 383.72551097878267,
               "n_jobs": 124.0,
               "phase": 1,
               "quality_violation_rate": 0.0,
               "rate": 0.6,
-              "slo_cost_per_request_mwh": 960.022989890988
+              "slo_cost_per_request_mwh": 444.20938194652473
             },
             {
-              "deadline_miss_rate": 0.6608695652173913,
-              "energy_per_request_mwh": 257.05669797449286,
+              "deadline_miss_rate": 0.41739130434782606,
+              "energy_per_request_mwh": 317.44896630839446,
               "n_jobs": 115.0,
               "phase": 2,
               "quality_violation_rate": 0.0,
               "rate": 1.2,
-              "slo_cost_per_request_mwh": 1248.3610458005796
+              "slo_cost_per_request_mwh": 943.5359228301337
             },
             {
               "deadline_miss_rate": 0.9781420765027322,
-              "energy_per_request_mwh": 182.17603610317892,
+              "energy_per_request_mwh": 207.495783686882,
               "n_jobs": 183.0,
               "phase": 3,
               "quality_violation_rate": 0.0,
               "rate": 2.0,
-              "slo_cost_per_request_mwh": 1649.3891508572774
+              "slo_cost_per_request_mwh": 1674.7088984409802
             },
             {
-              "deadline_miss_rate": 0.3191489361702128,
-              "energy_per_request_mwh": 327.92945769213094,
+              "deadline_miss_rate": 0.23404255319148937,
+              "energy_per_request_mwh": 440.6438629953924,
               "n_jobs": 47.0,
               "phase": 4,
               "quality_violation_rate": 0.0,
               "rate": 0.4,
-              "slo_cost_per_request_mwh": 806.6528619474501
+              "slo_cost_per_request_mwh": 791.707692782626
             }
           ],
-          "slo_cost_per_request_mwh": 1250.175044033914,
-          "system_energy": 475525.16179739934,
-          "total_energy": 475525.16179739934,
-          "total_reward": -2322325.1617973987,
-          "wake_energy_j": 4353.0
+          "slo_cost_per_request_mwh": 1042.021125974416,
+          "system_energy": 623458.4436100776,
+          "total_energy": 623458.4436100776,
+          "total_reward": -1935658.4436100752,
+          "wake_energy_j": 39309.666666666664
         },
         {
-          "allocator": "dqn",
+          "allocator": "active_gpu_first",
           "deadline_miss_rate": 0.6627906976744187,
           "dropped": 0,
           "energy_per_request_j": 921.5603910802313,
@@ -2674,74 +2674,74 @@
           "wake_energy_j": 22117.999999999996
         },
         {
-          "allocator": "active_gpu_first",
-          "deadline_miss_rate": 0.7441860465116279,
+          "allocator": "dqn",
+          "deadline_miss_rate": 0.6162790697674418,
           "dropped": 0,
-          "energy_per_request_j": 908.394436773237,
-          "energy_per_request_mwh": 252.3317879925658,
+          "energy_per_request_j": 1147.102464002079,
+          "energy_per_request_mwh": 318.6395733339108,
           "gpu_utilisation_avg": 1.0,
           "idle_energy": 0.0,
-          "mean_latency": 37.2625471783762,
+          "mean_latency": 34.36138438767921,
           "mean_quality": 0.9983988120076629,
-          "mean_reward": -4926.9990879360275,
+          "mean_reward": -4475.009440746266,
           "n_gpus": 5,
           "n_jobs": 516,
-          "p95_latency": 79.85787343548677,
+          "p95_latency": 79.0453815093166,
           "phases": [
             {
-              "deadline_miss_rate": 0.06666666666666667,
-              "energy_per_request_mwh": 387.7231022929333,
+              "deadline_miss_rate": 0.0,
+              "energy_per_request_mwh": 617.0093248418448,
               "n_jobs": 30.0,
               "phase": 0,
               "quality_violation_rate": 0.0,
               "rate": 0.2,
-              "slo_cost_per_request_mwh": 487.72310229293333
+              "slo_cost_per_request_mwh": 617.0093248418448
             },
             {
-              "deadline_miss_rate": 0.36,
-              "energy_per_request_mwh": 324.2119948998984,
+              "deadline_miss_rate": 0.02,
+              "energy_per_request_mwh": 471.2916199071892,
               "n_jobs": 100.0,
               "phase": 1,
               "quality_violation_rate": 0.0,
               "rate": 0.6,
-              "slo_cost_per_request_mwh": 864.2119948998987
+              "slo_cost_per_request_mwh": 501.2916199071892
             },
             {
-              "deadline_miss_rate": 0.8767123287671232,
-              "energy_per_request_mwh": 237.3293130662129,
+              "deadline_miss_rate": 0.7602739726027398,
+              "energy_per_request_mwh": 269.01764429251546,
               "n_jobs": 146.0,
               "phase": 2,
               "quality_violation_rate": 0.0,
               "rate": 1.2,
-              "slo_cost_per_request_mwh": 1552.3978062168978
+              "slo_cost_per_request_mwh": 1409.4286031966253
             },
             {
               "deadline_miss_rate": 0.9833333333333333,
-              "energy_per_request_mwh": 189.22684890550397,
+              "energy_per_request_mwh": 206.959952827589,
               "n_jobs": 180.0,
               "phase": 3,
               "quality_violation_rate": 0.0,
               "rate": 2.0,
-              "slo_cost_per_request_mwh": 1664.2268489055039
+              "slo_cost_per_request_mwh": 1681.9599528275885
             },
             {
-              "deadline_miss_rate": 0.6833333333333333,
-              "energy_per_request_mwh": 290.6566255788046,
+              "deadline_miss_rate": 0.4666666666666667,
+              "energy_per_request_mwh": 370.8201754775088,
               "n_jobs": 60.0,
               "phase": 4,
               "quality_violation_rate": 0.0,
               "rate": 0.4,
-              "slo_cost_per_request_mwh": 1315.6566255788048
+              "slo_cost_per_request_mwh": 1070.8201754775087
             }
           ],
-          "slo_cost_per_request_mwh": 1368.6108577600075,
-          "system_energy": 468731.52937499026,
-          "total_energy": 468731.52937499026,
-          "total_reward": -2542331.52937499,
-          "wake_energy_j": 7688.999999999999
+          "slo_cost_per_request_mwh": 1243.0581779850738,
+          "system_energy": 591904.8714250728,
+          "total_energy": 591904.8714250728,
+          "total_reward": -2309104.871425073,
+          "wake_energy_j": 37131.0
         },
         {
-          "allocator": "dqn",
+          "allocator": "active_gpu_first",
           "deadline_miss_rate": 0.7441860465116279,
           "dropped": 0,
           "energy_per_request_j": 908.394436773237,
@@ -3224,74 +3224,74 @@
       "wake_energy_j": 25470.666666666664
     },
     {
-      "allocator": "active_gpu_first",
-      "deadline_miss_rate": 0.6918604651162791,
+      "allocator": "dqn",
+      "deadline_miss_rate": 0.5833333333333333,
       "dropped": 0,
-      "energy_per_request_j": 886.4558073852488,
-      "energy_per_request_mwh": 246.23772427368021,
+      "energy_per_request_j": 1200.921679208693,
+      "energy_per_request_mwh": 333.58935533574805,
       "gpu_utilisation_avg": 1.0,
       "idle_energy": 0.0,
-      "mean_latency": 33.61708033239707,
+      "mean_latency": 30.94140203782344,
       "mean_quality": 0.9987296194394686,
-      "mean_reward": -4622.502319013154,
+      "mean_reward": -4350.921679208695,
       "n_gpus": 5,
       "n_jobs": 516,
-      "p95_latency": 69.89492042261497,
+      "p95_latency": 70.24492042261465,
       "phases": [
         {
-          "deadline_miss_rate": 0.2857142857142857,
-          "energy_per_request_mwh": 358.01177297800274,
+          "deadline_miss_rate": 0.0,
+          "energy_per_request_mwh": 619.5671077949149,
           "n_jobs": 42.0,
           "phase": 0,
           "quality_violation_rate": 0.0,
           "rate": 0.2,
-          "slo_cost_per_request_mwh": 786.5832015494315
+          "slo_cost_per_request_mwh": 619.5671077949149
         },
         {
-          "deadline_miss_rate": 0.21,
-          "energy_per_request_mwh": 309.8645824059993,
+          "deadline_miss_rate": 0.05,
+          "energy_per_request_mwh": 447.0037719981377,
           "n_jobs": 100.0,
           "phase": 1,
           "quality_violation_rate": 0.0,
           "rate": 0.6,
-          "slo_cost_per_request_mwh": 624.8645824059994
+          "slo_cost_per_request_mwh": 522.0037719981377
         },
         {
-          "deadline_miss_rate": 0.8441558441558441,
-          "energy_per_request_mwh": 224.59709901103685,
+          "deadline_miss_rate": 0.8246753246753247,
+          "energy_per_request_mwh": 260.13594946305034,
           "n_jobs": 154.0,
           "phase": 2,
           "quality_violation_rate": 0.0,
           "rate": 1.2,
-          "slo_cost_per_request_mwh": 1490.8308652448031
+          "slo_cost_per_request_mwh": 1497.1489364760373
         },
         {
           "deadline_miss_rate": 0.9825581395348837,
-          "energy_per_request_mwh": 185.015363860913,
+          "energy_per_request_mwh": 215.5577793346546,
           "n_jobs": 172.0,
           "phase": 3,
           "quality_violation_rate": 0.0,
           "rate": 2.0,
-          "slo_cost_per_request_mwh": 1658.852573163238
+          "slo_cost_per_request_mwh": 1689.39498863698
         },
         {
-          "deadline_miss_rate": 0.5208333333333334,
-          "energy_per_request_mwh": 304.6899414117955,
+          "deadline_miss_rate": 0.0,
+          "energy_per_request_mwh": 505.6882783994878,
           "n_jobs": 48.0,
           "phase": 4,
           "quality_violation_rate": 0.0,
           "rate": 0.4,
-          "slo_cost_per_request_mwh": 1085.9399414117954
+          "slo_cost_per_request_mwh": 505.6882783994878
         }
       ],
-      "slo_cost_per_request_mwh": 1284.0284219480984,
-      "system_energy": 457411.1966107884,
-      "total_energy": 457411.1966107884,
-      "total_reward": -2385211.1966107874,
-      "wake_energy_j": 5353.333333333333
+      "slo_cost_per_request_mwh": 1208.5893553357487,
+      "system_energy": 619675.5864716856,
+      "total_energy": 619675.5864716856,
+      "total_reward": -2245075.5864716866,
+      "wake_energy_j": 47235.66666666668
     },
     {
-      "allocator": "dqn",
+      "allocator": "active_gpu_first",
       "deadline_miss_rate": 0.6918604651162791,
       "dropped": 0,
       "energy_per_request_j": 886.4558073852488,
@@ -3516,7 +3516,7 @@
     "mpc": false,
     "switch": true
   },
-  "mask_free_slot": false,
+  "mask_free_slot": true,
   "mean_interarrival_s": 0.25,
   "meta": {
     "arms": [
@@ -4173,87 +4173,87 @@
       ],
       "mean_reward": [
         -4745.827910691825,
-        -4572.727653322296,
-        -4840.436670173164,
-        -4502.03999145895,
-        -5049.746896314666,
-        -4912.633988515487,
-        -4698.379723108523,
-        -4695.735334291977,
-        -4646.950857437486,
-        -4826.054061477503,
-        -5169.132552006929,
-        -4815.234364651881,
-        -4933.635318672113,
-        -4626.8570402418745,
-        -4793.907778213096,
-        -4877.267454372502,
-        -5077.6056688348435,
-        -5044.706355165381,
-        -4884.696287707812,
-        -5082.2838885545225,
-        -5066.161766998456,
-        -4944.276569894114,
-        -4163.036316154751,
-        -4940.8171519975485,
-        -4826.373682199404,
-        -4750.24248533149,
-        -4915.916389308158,
-        -4194.771075507422,
-        -4715.95045160146,
-        -4446.419506618068,
-        -4671.524937019979,
-        -4949.394940284106,
-        -4609.294192063461,
-        -4866.547352619833,
-        -4852.720413855763,
-        -4936.208031454544,
-        -5083.89844407452,
-        -4676.968557542635,
-        -4968.603031400103,
-        -4910.211709234818
+        -4787.563902456372,
+        -4340.742554155033,
+        -4348.467423434029,
+        -4435.3141277149125,
+        -4459.041801114481,
+        -4477.328880104258,
+        -4386.889786819339,
+        -4178.525322304177,
+        -4362.888561550546,
+        -4786.34902532767,
+        -4425.060588944354,
+        -4574.156108292066,
+        -4313.476410496794,
+        -4579.515080999642,
+        -4524.134456811529,
+        -4421.728917712517,
+        -4391.240830066066,
+        -4345.634295553357,
+        -4425.2214850313285,
+        -4429.2585046561,
+        -4680.251948269635,
+        -3749.1300749766947,
+        -4552.108483400624,
+        -4330.484605823792,
+        -4435.4087752797,
+        -4560.751656769108,
+        -3822.2183593087643,
+        -4382.41043885714,
+        -3994.635505427186,
+        -4261.28465544238,
+        -4337.92121193613,
+        -4379.073596416595,
+        -4602.06835844782,
+        -4459.333946293659,
+        -4296.284659978179,
+        -4574.6201740953975,
+        -3905.232490414592,
+        -4542.790313118203,
+        -4730.164652954502
       ],
       "system_energy": [
         504847.20191698364,
-        582927.4691143062,
-        499665.3218093545,
-        476252.6355928175,
-        483469.3984983699,
-        455919.1380739938,
-        464163.93712399615,
-        500599.43249465857,
-        475426.6424377421,
-        454443.89572239126,
-        447872.39683557785,
-        475860.93216036976,
-        439755.8244348131,
-        475858.2327648092,
-        486456.41355796275,
-        432270.00645621226,
-        460044.52511877764,
-        448468.4792653366,
-        479303.284457233,
-        467858.48649413616,
-        486539.47177120036,
-        461446.7100653632,
-        495726.7391358522,
-        465061.65043073526,
-        514008.820014891,
-        490925.1224310483,
-        473812.8568830106,
-        495901.8749618287,
-        457030.43302635493,
-        479952.4654149244,
-        477306.86750230915,
-        507287.7891865969,
-        455995.80310475046,
-        480738.43395183265,
-        506003.733549574,
-        500483.34423054586,
-        474091.59714245296,
-        512515.77569199924,
-        490199.1642024516,
-        492469.2419651669
+        553382.9736674875,
+        544223.1579439988,
+        591409.1904919602,
+        598422.0899008944,
+        556665.569375072,
+        587701.7021337951,
+        649035.1299987797,
+        617119.0663089545,
+        544850.4977600779,
+        547356.0970690777,
+        571531.2638952862,
+        508064.55187870393,
+        600353.8278163448,
+        613429.7817958136,
+        514653.3797147501,
+        553612.1215396594,
+        537880.2683140902,
+        606147.2965055316,
+        550014.2862761649,
+        600697.3884025485,
+        541210.0053071313,
+        643951.1186879742,
+        577687.9774347207,
+        630730.0566050787,
+        614670.9280443244,
+        576747.854892858,
+        627664.6734033206,
+        587323.7864502837,
+        619431.9208004278,
+        605822.8822082703,
+        602167.3453590444,
+        580201.9757509634,
+        544067.272959072,
+        621616.3162875286,
+        591482.8845487416,
+        546104.0098332277,
+        573299.9650539313,
+        567479.8015689958,
+        523764.9609245248
       ]
     },
     "meta": {

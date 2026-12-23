@@ -33,7 +33,7 @@ case "${SCENARIO}" in
 esac
 # The meta-controller's rate bins were set for a fleet serving hundreds of requests/s.
 RATE_REF=${RATE_REF:-0.02}
-BASE="--objective slo --episodes 40 --decision-credit --request-energy --gpu-features --hybrid-actions \
+BASE="--objective slo --mask-free-slot --beta-d 0.641 --episodes 40 --decision-credit --request-energy --gpu-features --hybrid-actions \
 --meta --meta-episodes 400 --select-every 10 --validation-streams 8 --rate-reference-scale ${RATE_REF} \
 --eval-streams 5 ${EXTRA:-}"
 VARIANTS=("forecast10:--meta-forecast 10" "noforecast:--meta-period 2")
